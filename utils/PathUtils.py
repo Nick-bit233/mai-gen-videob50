@@ -1,6 +1,20 @@
 import os
 from datetime import datetime
+from pathlib import Path
 from utils.PageUtils import process_username
+
+
+def resolve_game_video(video, assets):
+    """Resolve a moved project's downloads while preserving custom paths and missing inputs."""
+    if not video:
+        return video
+    recorded = Path(video)
+    downloads = Path("videos/downloads")
+    if recorded.is_absolute() and recorded.parent.parts[-2:] == downloads.parts and not recorded.is_file():
+        relocated = Path(assets) / downloads / recorded.name
+        if relocated.is_file():
+            return str(relocated.resolve())
+    return video
 
 
 def get_user_base_dir(username):

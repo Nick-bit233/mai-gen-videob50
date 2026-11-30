@@ -241,8 +241,12 @@ st.markdown("### 🔧 系统状态")
 # Taichi加速组件状态
 with st.container(border=False):
     if not st.session_state.taichi_accel_installed:
-        st.warning("尚未安装 GPU 加速组件。整合包用户请完整更新 runtime；源码部署请在自己的虚拟环境安装 requirements-gpu.txt。")
-        st.code(f'"{sys.executable}" -m pip install -r requirements-gpu.txt', language='text')
+        from utils.CudaExport import available as native_cuda_available
+        if G_type == "maimai" and native_cuda_available():
+            st.info("已找到 NVIDIA 零拷贝合成器和驱动，可在「生成完整视频」中启用。逐段 GPU 导出使用 Taichi。")
+        else:
+            st.warning("尚未安装 GPU 加速组件。整合包用户请完整更新 runtime；源码部署请在自己的虚拟环境安装 requirements-gpu.txt。")
+            st.code(f'"{sys.executable}" -m pip install -r requirements-gpu.txt', language='text')
     else:
         st.success("✅ GPU加速组件已安装，您已可以在合成视频前启用GPU加速！", icon="⚡")
 
