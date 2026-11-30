@@ -1,0 +1,2 @@
+build_ffmpeg.sh text eol=lf
+windows-x64/render.exe binary
