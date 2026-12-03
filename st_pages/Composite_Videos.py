@@ -132,32 +132,38 @@ _gpu_accel = G_config.get('USE_GPU_ACCEL', False)
 nvenc_preset = G_config.get('NVENC_PRESET', 'p4')
 native_full = (mode_str == "生成完整视频" and G_type == "maimai" and native_cuda_available()
                and not style_config.get("options", {}).get("content_use_video_bg"))
-gpu_available = st.session_state.taichi_accel_installed or native_full
+has_taichi = st.session_state.taichi_accel_installed
+native_enabled = False
+saved_backend = G_config.get('TAICHI_BACKEND', 'auto')
+taichi_backend = saved_backend
 with st.container(border=True):
-    st.markdown("##### 🚀 GPU 加速渲染（实验性）")
-    gpu_accel = st.checkbox(
-        "启用 GPU 加速",
-        value=_gpu_accel and gpu_available,
-        disabled=not gpu_available,
-        help="完整导出可使用 NVIDIA 零拷贝合成。逐段导出以及 Vulkan、Metal 后端使用 Taichi。"
-    )
-    backend_options = ['auto', 'metal', 'vulkan'] if platform.system() == 'Darwin' else ['auto', 'cuda', 'vulkan']
-    if native_full and not st.session_state.taichi_accel_installed:
-        backend_options = ['auto', 'cuda']
-    saved_backend = G_config.get('TAICHI_BACKEND', 'auto')
-    taichi_backend = st.selectbox(
-        'GPU 后端', backend_options,
-        index=backend_options.index(saved_backend) if saved_backend in backend_options else 0,
-        format_func=lambda name: '自动选择（推荐）' if name == 'auto' else name.upper(),
-        disabled=not gpu_accel,
-        help='Linux 会先测试实际合成能力。CUDA 不稳定时可以选择 Vulkan；切换已启用的后端需要重新启动应用。',
-    )
-    if gpu_accel and native_full and taichi_backend in ('auto', 'cuda'):
+    if mode_str == "生成完整视频":
+        names = {"cpu": "CPU（常规）", "taichi": "Taichi GPU（逐段合成）", "native": "NVIDIA 零拷贝（实验性）"}
+        modes = ["cpu"] + (["taichi"] if has_taichi else []) + (["native"] if native_full else [])
+        default = "taichi" if _gpu_accel and has_taichi else "cpu"
+        if _gpu_accel and native_full and G_config.get('USE_EXPERIMENTAL_NATIVE_CUDA', False):
+            default = "native"
+        mode = st.radio("完整视频渲染方式", modes, index=modes.index(default), format_func=names.get)
+        gpu_accel = mode != "cpu"
+        native_enabled = mode == "native"
+        if not native_full:
+            st.caption("实验性 NVIDIA 模式适用于 Windows x64、NVIDIA 驱动和 maimai 静态曲目背景。")
+    else:
+        gpu_accel = st.checkbox("启用 Taichi GPU 片段渲染", value=_gpu_accel and has_taichi, disabled=not has_taichi)
+    if native_enabled:
+        taichi_backend = "auto"
+        st.warning("实验性导出可能失败。显卡和驱动须支持素材硬解及 H.264 硬编。驱动、显存或素材不兼容时，"
+                   "会自动重新用 CPU 导出，耗时可能明显增加。使用预编译程序无需安装 CUDA Toolkit。")
         nvenc_preset = st.selectbox("零拷贝导出的 NVENC 编码预设", ["p4", "p1"],
             index=1 if nvenc_preset == "p1" else 0,
             format_func=lambda preset: "P4（均衡）" if preset == "p4" else "P1（速度优先）")
-        st.caption("完整导出优先使用 NVIDIA 零拷贝，直接写入成片。已有编号片段时默认复用；勾选强制覆盖可从素材直接导出，编号片段保留。")
-    if gpu_accel and st.session_state.taichi_accel_installed:
+        st.caption("支持 8 位 4:2:0 的 H.264、HEVC、VP9 和 AV1，实际硬解能力取决于显卡。已有编号片段时优先复用；勾选强制重新生成可直接从素材导出。")
+    elif gpu_accel:
+        backend_options = ['auto', 'metal', 'vulkan'] if platform.system() == 'Darwin' else ['auto', 'cuda', 'vulkan']
+        taichi_backend = st.selectbox('GPU 后端', backend_options,
+            index=backend_options.index(saved_backend) if saved_backend in backend_options else 0,
+            format_func=lambda name: '自动选择（推荐）' if name == 'auto' else name.upper(),
+            help='切换已启用的 Taichi 后端需要重新启动应用。')
         from utils.TaichiAccel import get_backend_name
         active_backend = get_backend_name()
         if active_backend:
@@ -207,8 +213,11 @@ def save_video_render_config(include_main=True):
     G_config['VIDEO_TRANS_ENABLE'] = trans_enable
     G_config['VIDEO_TRANS_TIME'] = trans_time
     G_config['USE_GPU_ACCEL'] = gpu_accel
-    G_config['TAICHI_BACKEND'] = taichi_backend
-    if gpu_accel and native_full and taichi_backend in ('auto', 'cuda'):
+    if not native_enabled:
+        G_config['TAICHI_BACKEND'] = taichi_backend
+    if v_mode_index == 1:
+        G_config['USE_EXPERIMENTAL_NATIVE_CUDA'] = native_enabled
+    if native_enabled:
         G_config['NVENC_PRESET'] = nvenc_preset
     write_global_config(G_config)
     st.toast("配置已保存！")
@@ -225,7 +234,7 @@ def _make_st_progress(container):
 
 if st.button("开始生成视频", use_container_width=True, type="primary"):
     report = begin_report('视频生成', settings={'game_type': G_type, 'resolution': [v_res_width, v_res_height],
-                          'fps': v_fps, 'gpu': gpu_accel, 'taichi_backend': taichi_backend})
+                          'fps': v_fps, 'gpu': gpu_accel, 'taichi_backend': taichi_backend, 'experimental_native_cuda': native_enabled})
     st.session_state['last_diagnostic_report'] = report.report_id
     save_video_render_config(include_main=not (v_mode_index == 0 and no_main_clip))
     video_res = (v_res_width, v_res_height)
@@ -289,6 +298,8 @@ if st.button("开始生成视频", use_container_width=True, type="primary"):
                         video_trans_time=trans_time,
                         full_last_clip=False,
                         use_gpu_accel=gpu_accel,
+                        allow_native_cuda=native_enabled,
+                        fallback_callback=st.warning,
                         nvenc_preset=nvenc_preset,
                         taichi_backend=taichi_backend,
                         progress_callback=progress_cb,
@@ -296,6 +307,8 @@ if st.button("开始生成视频", use_container_width=True, type="primary"):
                     )
                     if output_info['status'] != 'success':
                         raise RuntimeError(output_info['info'])
+                    report.note('complete_export', {'renderer': output_info['renderer'],
+                                                    'fallback_reason': output_info.get('fallback_reason')})
                     st.write(output_info['info'])
             st.success("完整视频生成结束！点击下方按钮打开视频所在文件夹")
         except Exception as e:

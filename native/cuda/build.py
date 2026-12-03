@@ -45,10 +45,11 @@ def build(ffmpeg, cuda, output):
     env = dict(os.environ, PKG_CONFIG_LIBDIR=str(ffmpeg / "lib/pkgconfig"))
     libs = subprocess.check_output(["pkgconf", "--static", "--libs", "libavformat", "libavcodec",
                                     "libavutil"], text=True, env=env)
-    arches = (75, 80, 90, 120)
+    # Build with CUDA 11.7. Ada can use an Ampere cubin; newer architectures can JIT the PTX.
+    arches = (52, 60, 61, 70, 75, 80, 86)
     with tempfile.TemporaryDirectory() as temporary:
         with (Path(temporary) / "kernels.h").open("w", encoding="ascii") as header:
-            for name, arch in [("portable_ptx", "compute_75"), *((f"sm{a}", f"sm_{a}") for a in arches)]:
+            for name, arch in [("portable_ptx", "compute_52"), *((f"sm{a}", f"sm_{a}") for a in arches)]:
                 data = compile_kernel(dll, arch)
                 header.write(f"static const unsigned char {name}[] = {{\n")
                 for i in range(0, len(data), 32):
@@ -68,7 +69,7 @@ def build(ffmpeg, cuda, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ffmpeg", type=Path, required=True, help="SDK produced by build_ffmpeg.sh")
-    parser.add_argument("--cuda", type=Path, required=True, help="CUDA 13 SDK with NVRTC and cuda.lib")
+    parser.add_argument("--cuda", type=Path, required=True, help="CUDA 11.7 SDK with NVRTC and cuda.lib")
     parser.add_argument("--output", type=Path, default=HERE / "windows-x64/render.exe")
     args = parser.parse_args()
     build(args.ffmpeg.resolve(), args.cuda.resolve(), args.output.resolve())

@@ -14,6 +14,7 @@ extern "C" {
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,6 +56,7 @@ static_assert(sizeof(Scene)==72);
 struct Clip {
     int frames, loop;
     double seek;
+    double center_x = -1;
     Scene scene;
     std::string file, texture;
 };
@@ -164,6 +166,13 @@ public:
         AVFrame* f = source->at(clip.seek + double(frame)/fps,clip.loop);
         s.y = reinterpret_cast<CUdeviceptr>(f->data[0]); s.uv = reinterpret_cast<CUdeviceptr>(f->data[1]);
         s.yp = f->linesize[0]; s.uvp = f->linesize[1]; s.w = f->width; s.h = f->height;
+        if (!clip.loop && clip.center_x >= 0 && s.w > s.h) {
+            // Move both NV12 planes to the same chroma-aligned crop boundary.
+            int left = std::clamp(int(std::lround(clip.center_x*s.w - s.h*.5)), 0, s.w-s.h) & ~1;
+            s.y += left;
+            s.uv += left;
+            s.w = s.h;
+        }
         s.full = f->color_range == AVCOL_RANGE_JPEG;
         if (f->colorspace!=AVCOL_SPC_BT709 && f->colorspace!=AVCOL_SPC_UNSPECIFIED &&
             f->colorspace!=AVCOL_SPC_SMPTE170M && f->colorspace!=AVCOL_SPC_BT470BG)
@@ -243,6 +252,11 @@ static void render(const char* plan,const char* module,const char* output) {
               std::quoted(c.file)>>std::quoted(c.texture)) || c.frames<=0 ||
               (count>1 && (c.frames<=fade || (i>0 && i+1<count && c.frames<2*fade))))
             throw std::runtime_error("Invalid clip or overlapping three-way transition");
+        std::string tail;
+        std::getline(input,tail);
+        std::istringstream extra(tail);
+        double center;
+        if (extra >> center) c.center_x = center;
         if (i) starts[i]=starts[i-1]+clips[i-1].frames-fade;
         s.stretch=c.loop;
         c.texture=(fs::u8path(plan).parent_path()/fs::u8path(c.texture)).u8string();
@@ -268,7 +282,9 @@ static void render(const char* plan,const char* module,const char* output) {
         const unsigned char* kernel = portable_ptx;
         for (const auto& image : kernels)
             if (major == image.major && minor >= image.minor) kernel = image.data;
-        cuda(cuModuleLoadData(&mod,kernel),"load embedded CUDA compositor");
+        CUresult rc = cuModuleLoadData(&mod,kernel);
+        if (rc != CUDA_SUCCESS && kernel != portable_ptx) rc = cuModuleLoadData(&mod,portable_ptx);
+        cuda(rc,"load embedded CUDA compositor");
     }
 #endif
     struct Unload { CUmodule m; ~Unload(){cuModuleUnload(m);} } unload{mod};
@@ -279,8 +295,12 @@ static void render(const char* plan,const char* module,const char* output) {
     int total=starts.back()+clips.back().frames, oldest=0;
     auto start=Clock::now();
     auto scene=[&](int i,int n){
-        if (!live[i]) live[i]=std::make_unique<ActiveClip>(clips[i],w,h,device.get());
-        return live[i]->at(n-starts[i],fps);
+        try {
+            if (!live[i]) live[i]=std::make_unique<ActiveClip>(clips[i],w,h,device.get());
+            return live[i]->at(n-starts[i],fps);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(fs::u8path(clips[i].file).filename().u8string()+": "+e.what());
+        }
     };
     for (int n=0;n<total;++n) {
         if (n==starts[oldest]+clips[oldest].frames) live[oldest++].reset();

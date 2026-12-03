@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import json
 import math
 import os
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -21,7 +22,8 @@ RENDERER = Path(__file__).resolve().parents[1] / "native/cuda/windows-x64/render
 
 
 def available():
-    return (sys.platform == "win32" and RENDERER.is_file()
+    return (sys.platform == "win32" and sys.maxsize > 2**32 and platform.machine().lower() in ("amd64", "x86_64")
+            and RENDERER.is_file()
             and (Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/nvcuda.dll").is_file())
 
 
@@ -38,6 +40,16 @@ class Scene:
     audio: str
     texture: str
     rect: tuple
+    center_x: float = -1.0
+
+
+def wide_video_center(video, midpoint, height, title):
+    from moviepy import VideoFileClip
+    from utils.VisionUtils import find_circle_center
+
+    with VideoFileClip(video, audio=False, target_resolution=(None, height), resize_algorithm="lanczos") as clip:
+        center = find_circle_center(clip.get_frame(midpoint), debug=False, name=title)
+        return center[0] / clip.w if center is not None else 0.5
 
 
 def probe(tool, path):
@@ -69,12 +81,20 @@ def prepare(job, assets, folder, size, fps, ffprobe):
         source = next((s for s in streams(file) if s["codec_type"] == "video"), None)
         if not source:
             raise Unsupported(f"素材缺少视频流：{file}")
-        if (source.get("codec_name") not in ("h264", "hevc", "vp9")
+        if (source.get("codec_name") not in ("h264", "hevc", "vp9", "av1")
                 or source.get("pix_fmt") not in ("yuv420p", "yuvj420p", "nv12")):
-            raise Unsupported(f"素材需要其他解码格式：{source.get('codec_name')} / {source.get('pix_fmt')}")
+            raise Unsupported(f"{Path(file).name} 需要其他解码格式：{source.get('codec_name')} / {source.get('pix_fmt')}")
         if any(side.get("rotation", 0) for side in source.get("side_data_list", [])):
-            raise Unsupported("素材需要旋转显示")
+            raise Unsupported(f"{Path(file).name} 需要旋转显示")
         return source
+
+    # Check the entire timeline before creating full-resolution textures. Probes are reused below.
+    if job.get("intro") or job.get("ending"):
+        video_stream(path(paths["intro_video_bg"]))
+    for cfg in job.get("main") or []:
+        video = path(resolve_game_video(cfg.get("video"), assets))
+        if video:
+            video_stream(video)
 
     audio_style = {"asset_paths": {key: path(paths[key]) for key in ("intro_bgm", "ending_bgm") if key in paths}}
     scenes = []
@@ -93,6 +113,7 @@ def prepare(job, assets, folder, size, fps, ffprobe):
                          padding=(10, 10, 10, 10), line_spacing=ts["interline"] * 1.2,
                          horizontal_align=ts["horizontal_align"], vertical_align="top"))
         for cfg in configs:
+            center_x = -1.0
             frames = int(float(cfg.get("duration", 5 if info else 10)) * fps)
             start = 0 if info else float(cfg.get("start", 0))
             if frames < 1 or not math.isfinite(start) or start < 0:
@@ -119,7 +140,8 @@ def prepare(job, assets, folder, size, fps, ffprobe):
                     source = video_stream(video)
                     scaled_width = int(side * source["width"] / source["height"])
                     if scaled_width > side + 2 and cfg.get("auto_center_align", True):
-                        raise Unsupported("宽幅素材启用了圆心识别")
+                        center_x = wide_video_center(video, start + frames / (2*fps), side,
+                                                     cfg.get("clip_title_name", "clip"))
                     side = min(side, scaled_width)
                     layer.paste((0, 0, 0, 0), (x, y, x+side, y+side))
                     if float(source.get("duration", math.inf)) + 1e-5 < start + frames/fps:
@@ -136,7 +158,7 @@ def prepare(job, assets, folder, size, fps, ffprobe):
             texture = f"layer-{len(scenes)}.rgba"
             (folder / texture).write_bytes(layer.tobytes())
             has_audio = any(s["codec_type"] == "audio" for s in streams(audio))
-            scenes.append(Scene(frames, start, info, video, audio if has_audio else "", texture, rect))
+            scenes.append(Scene(frames, start, info, video, audio if has_audio else "", texture, rect, center_x))
     return scenes
 
 
@@ -211,6 +233,16 @@ def render(job, assets, output, size, fps, fade_seconds, bitrate, ffmpeg, ffprob
     start = perf_counter()
     with tempfile.TemporaryDirectory(prefix="cuda-", dir=output.parent) as tmp:
         folder = Path(tmp)
+        # Exercise the shipped kernel and hardware encoder before preparing every score card.
+        report(0, 0, 1, "测试 NVIDIA 驱动、CUDA 内核及编码器")
+        width, height = size
+        (folder / "probe.rgba").write_bytes(bytes((0, 0, 0, 255)) * (width*height))
+        (folder / "probe.txt").write_text(f'{width} {height} {fps} 0 {bps} {preset} 1\n'
+                                          f'1 0 0 0 0 {width} {height} 1 "" "probe.rgba"\n', encoding="ascii")
+        check = subprocess.run([renderer, "probe.txt", "probe.mp4"], cwd=folder, capture_output=True, timeout=30)
+        if check.returncode:
+            detail = check.stderr.decode("utf-8", errors="replace").strip()[-500:]
+            raise Unsupported(f"NVIDIA 驱动、CUDA 内核或 NVENC 自检失败（{detail or check.returncode}）")
         report(0, 0, 1, "准备静态图层")
         scenes = prepare(job, Path(assets), folder, size, fps, ffprobe)
         if not scenes:
@@ -222,7 +254,7 @@ def render(job, assets, output, size, fps, fade_seconds, bitrate, ffmpeg, ffprob
         for s in scenes:
             video = Path(s.video).as_posix() if s.video else ""
             rect = " ".join(map(str, s.rect))
-            rows.append(f'{s.frames} {s.start} {int(s.info)} {rect} {0.75 if s.info else 1} "{video}" "{s.texture}"')
+            rows.append(f'{s.frames} {s.start} {int(s.info)} {rect} {0.75 if s.info else 1} "{video}" "{s.texture}" {s.center_x}')
         (folder / "plan.txt").write_text("\n".join(rows)+"\n", encoding="utf-8")
         prepared = perf_counter()
         # ASCII relative arguments also work when the user's output directory contains Unicode.
@@ -242,9 +274,9 @@ def render(job, assets, output, size, fps, fade_seconds, bitrate, ffmpeg, ffprob
         report(2, 0, 1, "音频处理与封装")
         mux_audio(ffmpeg, scenes, fps, fade, folder)
         streams = probe(ffprobe, folder / "muxed.mp4")
-        video = next(s for s in streams if s["codec_type"] == "video")
-        audio = next(s for s in streams if s["codec_type"] == "audio")
-        if int(video["nb_frames"]) != frames or abs(float(audio["duration"]) - frames/fps) > .05:
+        video = next((s for s in streams if s["codec_type"] == "video"), {})
+        audio = next((s for s in streams if s["codec_type"] == "audio"), {})
+        if int(video.get("nb_frames", 0)) != frames or abs(float(audio.get("duration", 0)) - frames/fps) > .05:
             raise RuntimeError("成片帧数或音轨时长与时间线不一致")
         os.replace(folder / "muxed.mp4", output)
     report(2, 1, 1, "已完成")

@@ -8,7 +8,8 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.2.8'
+sys.path.insert(0, str(ROOT))
+from utils.app_version import APP_VERSION as VERSION
 PYTHON_VERSION = '3.12.10'  # Last python.org 3.12 Windows embeddable release.
 
 
@@ -114,7 +115,7 @@ def main():
         (stage / 'runtime-installed.txt').write_text(frozen, encoding='utf-8')
         (stage / 'RUNTIME-README.txt').write_text(
             f'mai-gen-videob50 runtime v{VERSION} (Windows x64)\n\n'
-            'Extract all contents into the v1.2.8 application directory, then run start.bat.\n'
+            f'Extract all contents into the v{VERSION} application directory, then run start.bat.\n'
             'For upgrades, rename the previous runtime directory before extracting; do not mix old DLLs/packages.\n'
             'Includes Python 3.12.10, Taichi 1.7.4, OpenCV 4.14.0.94, NumPy 2.2.6, MoviePy 2.2.1, FFmpeg/FFprobe 7.1.\n'
             'No system Python or separate Taichi install is required. GPU use is optional.\n'

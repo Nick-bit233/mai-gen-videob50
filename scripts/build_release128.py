@@ -75,7 +75,10 @@ def main():
                     raise ValueError(f"Missing preset resource: {style['style_name']} / {key} / {value}")
     for name in ('st_app.py','static/error_report_config.json','static/metadata_release_config.json','static/oauth_public_clients.json',
                  'static/import_templates/maimai_custom_import.xlsx','static/import_templates/chunithm_custom_import.xlsx',
-                 'video_metadata/asset-manifest.json'):
+                 'video_metadata/asset-manifest.json', 'native/cuda/windows-x64/render.exe',
+                 'native/cuda/README.md', 'native/cuda/compose.cu', 'native/cuda/render.cpp',
+                 'native/cuda/build.py', 'native/cuda/build_ffmpeg.sh',
+                 'native/cuda/licenses/FFmpeg-LGPL-2.1.txt', 'native/cuda/licenses/nv-codec-headers.txt'):
         if name not in application:
             raise ValueError(f'Required application resource is not included: {name}')
     for level in range(5):

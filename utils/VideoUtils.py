@@ -977,10 +977,11 @@ def render_complete_full_video(
         video_fps: int = 60,
         video_trans_enable: bool = True, video_trans_time: float = 1.0, full_last_clip: bool = False,
         use_gpu_accel: bool = None, use_baked_fade: bool = None, progress_callback=None,
-        force_render: bool = False, taichi_backend=None, allow_native_cuda=True, nvenc_preset="p4"):
+        force_render: bool = False, taichi_backend=None, allow_native_cuda=False, nvenc_preset="p4",
+        fallback_callback=None):
     """ 根据完整配置合成完整视频，并保存到指定路径的文件。
-        GPU 完整导出优先使用原生 CUDA；复用编号片段时走原有拼接流程。
-        allow_native_cuda: 低内存逐段渲染和拼接模式传 False。
+        allow_native_cuda: 显式尝试实验性 NVIDIA 完整导出。已有编号片段优先复用。
+        fallback_callback: 切换到常规路线前，告知界面原因和即将使用的模式。
         nvenc_preset: 零拷贝导出的 NVENC 预设，p4 为均衡，p1 为速度优先。
         use_baked_fade: 已废弃，仅为兼容旧调用保留。
         force_render: 是否覆盖已存在的 GPU 渲染片段，默认保留并跳过同名片段。
@@ -990,6 +991,15 @@ def render_complete_full_video(
         from utils.PageUtils import read_global_config
         use_gpu_accel = read_global_config().get('USE_GPU_ACCEL', False)
 
+    fallback_reason = None
+
+    def notify_fallback(message):
+        nonlocal fallback_reason
+        fallback_reason = message
+        print(message)
+        if fallback_callback is not None:
+            fallback_callback(message)
+
     if use_gpu_accel:
         from utils.PathUtils import resolve_game_video
         assets = Path.cwd()
@@ -997,35 +1007,48 @@ def render_complete_full_video(
         if taichi_backend is None:
             from utils.PageUtils import read_global_config
             taichi_backend = read_global_config().get('TAICHI_BACKEND', 'auto')
-        if allow_native_cuda and taichi_backend in ('auto', 'cuda') and game_type == 'maimai' and not full_last_clip:
+        if allow_native_cuda and taichi_backend in ('auto', 'cuda'):
             from utils import CudaExport
             directory = Path(video_output_path)
-            if CudaExport.available() and not (style_config.get('options') or {}).get('content_use_video_bg'):
-                reuse = not force_render and any(p.name.partition('_')[0].isdigit()
-                                                 for p in directory.glob('*_*.mp4'))
-                if reuse:
-                    print("[GPU] 复用输出目录的编号片段，使用逐段渲染与拼接")
+            reuse = not force_render and any(p.name.partition('_')[0].isdigit() for p in directory.glob('*_*.mp4'))
+            if reuse:
+                notify_fallback("检测到已有编号片段，使用常规逐段渲染与拼接来复用缓存。")
+            else:
+                try:
+                    if game_type != "maimai" or full_last_clip or style_config.get('options', {}).get('content_use_video_bg'):
+                        raise CudaExport.Unsupported("当前游戏、动态曲目背景或完整末曲设置需要常规合成")
+                    if not CudaExport.available():
+                        raise CudaExport.Unsupported("未找到 Windows x64 NVIDIA 驱动或随包合成器")
+                    job = dict(style=style_config, main=main_configs, intro=intro_configs, ending=ending_configs)
+                    stats = CudaExport.render(
+                        job, assets, directory / f"{username}_FULL_VIDEO.mp4", video_res, video_fps,
+                        video_trans_time if video_trans_enable else 0, video_bitrate,
+                        get_ffmpeg_binary("ffmpeg"), get_ffmpeg_binary("ffprobe"),
+                        progress=progress_callback, preset=nvenc_preset)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    notify_fallback(f"实验性 NVIDIA 导出未完成：{exc}。正在改用常规 CPU 导出，预计耗时更长。")
+                    use_gpu_accel = False
                 else:
-                    try:
-                        job = dict(style=style_config, main=main_configs, intro=intro_configs, ending=ending_configs)
-                        print("[GPU] 使用 NVIDIA 零拷贝完整导出 (NVDEC → CUDA → NVENC)")
-                        stats = CudaExport.render(
-                            job, assets, directory / f"{username}_FULL_VIDEO.mp4", video_res, video_fps,
-                            video_trans_time if video_trans_enable else 0, video_bitrate,
-                            get_ffmpeg_binary("ffmpeg"), get_ffmpeg_binary("ffprobe"),
-                            progress=progress_callback, preset=nvenc_preset)
-                        info = (f"NVIDIA 零拷贝导出完成（{nvenc_preset.upper()}），{stats['frames']} 帧，"
-                                f"总耗时 {stats['elapsed_s']:.2f} 秒（{stats['export_fps']:.1f} fps）")
-                        print(f"[Timer] {nvenc_preset.upper()} 图层准备 {stats['prepare_s']:.2f}s，"
-                              f"视频 {stats['native_s']:.2f}s，音频、封装与校验 {stats['audio_mux_verify_s']:.2f}s")
-                        print(f"[GPU] {info}")
-                        return {"status": "success", "info": info}
-                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-                        print(f"[GPU] 零拷贝路径不可用，切换到原有渲染流程：{exc}")
+                    info = (f"NVIDIA 零拷贝导出完成（{nvenc_preset.upper()}），{stats['frames']} 帧，"
+                            f"总耗时 {stats['elapsed_s']:.2f} 秒（{stats['export_fps']:.1f} fps）")
+                    print(f"[GPU] {info}")
+                    return {"status": "success", "renderer": "native_cuda", "info": info}
+
+    if use_gpu_accel:
         try:
             from utils.TaichiAccel import init_taichi, is_available
-            init_taichi(taichi_backend)
-            if is_available():
+            try:
+                init_taichi(taichi_backend)
+                taichi_ready = is_available()
+            except RuntimeError as exc:
+                if not fallback_reason:
+                    raise
+                notify_fallback(f"常规 Taichi 无法初始化：{exc}。正在改用 CPU 导出，预计耗时更长。")
+                taichi_ready = False
+            else:
+                if not taichi_ready:
+                    notify_fallback("常规 Taichi 后端不可用，正在改用 CPU 导出，预计耗时更长。")
+            if taichi_ready:
                 from utils.AccelRenderer import render_all_clips_accel, detect_hw_encoder
                 print("=" * 60)
                 print("🚀 使用 GPU 加速完整视频生成模式")
@@ -1087,11 +1110,10 @@ def render_complete_full_video(
                 print(f"[Timer] 完整视频生成总耗时: {t_total:.2f}s")
                 print(f"[Timer] ============================================")
                 print(f"[AccelRenderer] ✓ 完整视频生成完成: {final_path}")
-                return {"status": "success", "info": f"GPU加速合成完整视频成功"}
-            else:
-                print("[VideoUtils] Taichi 初始化失败，回退到 CPU 渲染")
+                return {"status": "success", "renderer": "taichi", "fallback_reason": fallback_reason,
+                        "info": f"已使用常规 Taichi 逐段渲染与拼接完成导出（编码器：{hw_codec_name}）"}
         except ImportError:
-            print("[VideoUtils] Taichi 未安装，回退到 CPU 渲染")
+            notify_fallback("常规 Taichi 组件不可用，正在改用 CPU 导出，预计耗时更长。")
 
     # CPU 渲染回退路径
     print(f"正在合成完整视频...")
@@ -1138,7 +1160,8 @@ def render_complete_full_video(
         from utils.media_probe import probe_media
         probe_media(temporary_output)
         os.replace(temporary_output, output_file)
-        return {"status": "success", "info": f"合成完整视频成功"}
+        return {"status": "success", "renderer": "moviepy_cpu", "fallback_reason": fallback_reason,
+                "info": "已使用常规 CPU 模式完成完整视频导出。"}
     except Exception as e:
         from utils.diagnostics import capture_exception
         capture_exception(e, 'CPU完整视频')

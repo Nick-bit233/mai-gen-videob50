@@ -243,7 +243,7 @@ with st.container(border=False):
     if not st.session_state.taichi_accel_installed:
         from utils.CudaExport import available as native_cuda_available
         if G_type == "maimai" and native_cuda_available():
-            st.info("已找到 NVIDIA 零拷贝合成器和驱动，可在「生成完整视频」中启用。逐段 GPU 导出使用 Taichi。")
+            st.info("已找到 NVIDIA 合成器和驱动，可在「生成完整视频」选择实验性零拷贝模式。导出时会实测硬件；失败时自动改用较慢的 CPU 模式。")
         else:
             st.warning("尚未安装 GPU 加速组件。整合包用户请完整更新 runtime；源码部署请在自己的虚拟环境安装 requirements-gpu.txt。")
             st.code(f'"{sys.executable}" -m pip install -r requirements-gpu.txt', language='text')

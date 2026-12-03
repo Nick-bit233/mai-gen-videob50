@@ -14,6 +14,11 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 ## 更新速览
 
+`v1.3.0` 候选版本
+
+- CPU 完整导出缓存成绩图与评论图层，减少逐帧合成开销（#129）。
+- Windows NVIDIA 新增可选的实验性完整导出（#130）。支持的 maimai 存档可用 NVDEC、CUDA 和 NVENC 直接生成视频。驱动或素材不兼容时会显示原因，自动改用较慢的 CPU 导出。
+
 `v1.2.8` 更新
 
 - 查分器 OAuth 重构：现在水鱼和落雪均使用新版OAuth查分路径，筛选b50更加准确。详见 [OAuth 导入说明](docs/OAuthGuide.md)。
@@ -291,7 +296,7 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 - Q：视频生成速度缓慢
 
-    Windows x64 的 NVIDIA 显卡可在「生成完整视频」勾选「启用 GPU 加速」，后端选择「自动」或「CUDA」。支持的 maimai 静态背景模板会使用 NVDEC、CUDA 和 NVENC 直接导出，可选 P4（均衡）或 P1（速度优先）。完成提示显示实际导出速度。使用随项目提供的合成器即可，无需另外安装 CUDA Toolkit 或 Python GPU 包。
+    Windows x64 的 NVIDIA 用户可在「生成完整视频」手动选择「NVIDIA 零拷贝（实验性）」，并选 P4（均衡）或 P1（速度优先）。适用于 maimai 静态曲目背景和显卡可硬解的 8 位 H.264、HEVC、VP9、AV1。导出可能因驱动、显存或素材失败，页面会显示原因并改用较慢的 CPU 模式。使用随包程序无需安装 CUDA Toolkit。[兼容条件与构建说明](native/cuda/README.md)
 
     输出目录已有编号片段时，默认复用这些片段。勾选「强制覆盖」可从原始素材直接生成成片。逐段导出、低内存模式、动态曲目背景和需要自动识别圆心的宽幅素材使用原有渲染流程。
 
