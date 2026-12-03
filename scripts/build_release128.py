@@ -42,7 +42,7 @@ def main():
         parser.error('Local release output must be within dist')
     output.mkdir(parents=True,exist_ok=True)
     listed=subprocess.check_output(['git','ls-files','--cached','-z'],cwd=ROOT).decode('utf-8').split('\0')
-    roots=('utils/','db_utils/','st_pages/','static/assets/','static/import_templates/','video_metadata/','md_res/','docs/','external_scripts/')
+    roots=('native/cuda/','utils/','db_utils/','st_pages/','static/assets/','static/import_templates/','video_metadata/','md_res/','docs/','external_scripts/')
     files={'st_app.py','README.md','LICENSE','requirements.txt','requirements-gpu.txt','global_config.yaml',
            'static/error_report_config.json','static/metadata_release_config.json','static/oauth_public_clients.json','scripts/runtime_bootstrap.py',
            'scripts/export_public_metadata_release.py'}

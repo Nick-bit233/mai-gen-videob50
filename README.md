@@ -291,7 +291,9 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 - Q：视频生成速度缓慢
 
-    合并完整视频的时间取决于你设置的预览时长和设备的性能，在每个片段10s的情况下，生成完整视频至少需要60分钟。
+    Windows x64 的 NVIDIA 显卡可在「生成完整视频」勾选「启用 GPU 加速」，后端选择「自动」或「CUDA」。支持的 maimai 静态背景模板会使用 NVDEC、CUDA 和 NVENC 直接导出，可选 P4（均衡）或 P1（速度优先）。完成提示显示实际导出速度。使用随项目提供的合成器即可，无需另外安装 CUDA Toolkit 或 Python GPU 包。
+
+    输出目录已有编号片段时，默认复用这些片段。勾选「强制覆盖」可从原始素材直接生成成片。逐段导出、低内存模式、动态曲目背景和需要自动识别圆心的宽幅素材使用原有渲染流程。
 
     如果未启用 GPU 加速，本工具的性能瓶颈主要是 CPU 性能。建议在 `global_config.yaml` 中设置 `USE_GPU_ACCEL: true` 或在「合成完整视频」页面勾选 GPU 加速以显著提升渲染速度。
     
