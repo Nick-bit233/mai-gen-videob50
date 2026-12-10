@@ -24,7 +24,7 @@ CHART_TYPES = {"maimai": ("standard", "dx", "utage", "buddy"),
                "chunithm": ("normal", "worldsend")}
 JACKET_HOSTS = frozenset({"nickbit-maigen-images.oss-cn-shanghai.aliyuncs.com",
                           "otoge-db.net", "shama.dxrating.net", "chunimaru.fuwamofu.net",
-                          "assets2.lxns.net", "new.chunithm-net.com"})
+                          "assets2.lxns.net", "new.chunithm-net.com", "dp4p6x0xfi5o9.cloudfront.net"})
 _update_lock = threading.Lock()
 
 
