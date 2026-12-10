@@ -96,15 +96,15 @@ class RegionalCatalogTests(unittest.TestCase):
             with self.assertRaises(CatalogError):
                 bundle_files(root)
 
-    def test_invalid_links_and_duplicate_charts_rejected(self):
+    def test_duplicate_charts_rejected_and_unrecognized_art_origin_skipped(self):
         data = catalog("maimai", "safe")
         data["songs"][0]["charts"] *= 2
         with self.assertRaises(CatalogError):
             RegionalCatalog("maimai", data)
         data = catalog("maimai", "safe")
-        data["songs"][0]["jackets"] = ["https://example.org/a.png"]
-        with self.assertRaises(CatalogError):
-            RegionalCatalog("maimai", data)
+        data["songs"][0]["jackets"] = ["https://example.org/a.png", OSS]
+        source = RegionalCatalog("maimai", data)
+        self.assertEqual(source.song("Example")["jackets"], [OSS])
 
 
 class JacketTests(unittest.TestCase):

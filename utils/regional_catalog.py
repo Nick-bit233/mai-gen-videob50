@@ -41,7 +41,10 @@ def _revision(value):
 def jacket_url_allowed(url):
     if not isinstance(url, str):
         return False
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     return (parts.scheme == "https" and parts.netloc.lower() in JACKET_HOSTS
             and not parts.fragment and parts.path.startswith("/"))
 
@@ -89,8 +92,9 @@ class RegionalCatalog:
                     or not isinstance(ids, dict) or not isinstance(song.get("charts"), list)):
                 raise CatalogError(f"歌曲匹配字段无效：{sid}")
             jackets = song.get("jackets", [])
-            if not isinstance(jackets, list) or not all(jacket_url_allowed(x) for x in jackets):
-                raise CatalogError(f"曲绘来源无效：{sid}")
+            if not isinstance(jackets, list):
+                raise CatalogError(f"曲绘列表无效：{sid}")
+            song = dict(song, jackets=[url for url in jackets if jacket_url_allowed(url)])
             self.by_id[sid] = song
             for name in [song["title"], *aliases]:
                 if _name(name):
