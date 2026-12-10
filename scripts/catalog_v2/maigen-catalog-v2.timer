@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly maigen desktop catalog refresh
+
+[Timer]
+OnCalendar=Thu *-*-* 03:30:00 Asia/Shanghai
+Persistent=true
+Unit=maigen-catalog-v2.service
+
+[Install]
+WantedBy=timers.target

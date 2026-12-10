@@ -1,0 +1,23 @@
+[Unit]
+Description=Publish maigen desktop regional chart catalogs and OSS covers
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=6h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=mbvgen-updater
+Group=mbvgen-updater
+StateDirectory=maigen-catalog-v2
+StateDirectoryMode=0750
+WorkingDirectory=/opt/maigen-catalog-v2
+ExecStart=/usr/bin/python3 -B -u publish.py --state /var/lib/maigen-catalog-v2
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+TimeoutStartSec=4h
+Restart=on-failure
+RestartSec=15min
