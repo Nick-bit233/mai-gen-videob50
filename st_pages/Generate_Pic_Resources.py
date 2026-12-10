@@ -187,7 +187,7 @@ if archive_id:
             index=list(CONSTANT_MODES).index(constant_mode(image_style)),
             format_func=CONSTANT_MODES.get, horizontal=True,
             key=mode_key)
-        st.caption("国服／最新只显示该版本定数；缺失显示 --。等级标识同步变化，Rating 和排序不变。切换后请重新生成图片。")
+        st.caption("“存档定数”显示这条成绩当前使用的定数，含手动修改。国服、日服和对比模式读取已保存的区服值；缺失显示 --。切换后请重新生成图片。")
         if selected_mode != constant_mode(image_style):
             image_style['options']['chunithm_constant_display'] = selected_mode
             write_style(G_type, image_style)

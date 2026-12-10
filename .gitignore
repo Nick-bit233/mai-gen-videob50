@@ -191,6 +191,7 @@ cython_debug/
 !video_metadata/
 !video_metadata/asset-manifest.json
 !music_metadata/mai_fusion_data.json
+/music_metadata/regional/
 
 # debug and test resources
 test_html.txt
