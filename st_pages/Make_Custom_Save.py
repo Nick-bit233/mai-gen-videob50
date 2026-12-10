@@ -18,6 +18,9 @@ from utils.ChartUtils import (
 from utils.ImageUtils import process_custom_jacket
 from utils.AssetManager import AssetManager
 from utils.excel_import_ui import render_excel_import
+from db_utils.record_constants import effective_constant
+from utils.archive_edit import edit_record_constants, restore_imported_constant, recalculate_record_rating
+from utils.DataUtils import safe_parse_difficulty
 
 # 检查streamlit扩展组件安装情况
 try:
@@ -84,7 +87,7 @@ def augment_records_with_chart_data(simple_records):
             assert isinstance(chart_data, dict), f"Chart_data should be a dict, got {type(chart_data)}"
             if chart_data:
                 expanded_record = deepcopy(record)
-                expanded_record['chart_data'] = chart_data
+                expanded_record['chart_data'] = dict(chart_data, difficulty=effective_constant(record, chart_data.get('difficulty')))
                 expanded_records.append(expanded_record)
             else:
                 raise LookupError(f"Can not find chart data for chart_id {chart_id} in database!")
@@ -351,8 +354,8 @@ def render_manual_override_ui(container, external_placeholder):
                     'song_id': chart_data.get('song_id', ''),
                     'chart_type': chart_data.get('chart_type', 0),
                     'level_index': chart_data.get('level_index', 3),
-                    'difficulty': str(chart_data.get('difficulty', '0')),
-                    'max_dx_score': str(chart_data.get('max_dx_score', '0')),
+                    'difficulty': str(chart_data.get('difficulty') or '?'),
+                    'max_dx_score': str(chart_data.get('max_dx_score') or 0),
                     'clip_title_name': record.get('clip_title_name', ''),
                     'achievement': str(record.get('achievement', '0')),
                     'fc_status': record.get('fc_status', 'none'),
@@ -391,7 +394,30 @@ def render_manual_override_ui(container, external_placeholder):
 
         # 表单 - 使用动态 key 确保切换记录时控件会重新创建
         editing_idx = st.session_state._mo_editing_idx
-        form_key_suffix = f"_{editing_idx}"  # 动态 key 后缀
+        previous = records[editing_idx - 1] if editing_idx else None
+        form_key_suffix = f"_{st.session_state.archive_name}_{editing_idx}_{st.session_state.get('_mo_revision', 0)}"
+        if previous is not None:
+            baseline = previous.get("imported_constant")
+            if baseline is None and not previous.get("constant_source") and not previous.get("constant_region"):
+                baseline = previous["chart_data"].get("difficulty")
+            sources = {"cn": "国服", "jp": "日服", "intl": "国际服", "provider": "查分来源", "manual": "手动"}
+            region = sources.get(previous.get("constant_region"), "存档")
+            source = previous.get("constant_source") or "原存档"
+            version = previous.get("constant_version") or ""
+            st.caption(f"导入定数 {baseline if baseline is not None else '未知'} · {region} {version} · {source}")
+            if previous.get("manual_constant") is not None:
+                if st.button("恢复导入定数并重算 Rating", key=f"restore_constant{form_key_suffix}"):
+                    updated = deepcopy(records)
+                    restore_imported_constant(updated[editing_idx - 1], game_type)
+                    try:
+                        db_handler.update_archive_records(st.session_state.username, updated, st.session_state.archive_name)
+                    except Exception as exc:
+                        st.error(f"恢复失败：{exc}")
+                    else:
+                        st.session_state.records = updated
+                        st.session_state._mo_revision = st.session_state.get("_mo_revision", 0) + 1
+                        st.session_state._force_refresh_editor = True
+                        st.rerun()
         
         with st.form("manual_override_form", clear_on_submit=False):
             st.markdown("#### 基础信息（必填）")
@@ -404,9 +430,8 @@ def render_manual_override_ui(container, external_placeholder):
             with col2:
                 artist = st.text_input("曲师 *", value=default_values['artist'], key=f"mo_artist{form_key_suffix}",
                                       help="必填。用于匹配云端曲绘")
-                difficulty_help_text = "" if game_type == "maimai" else "中二视频中，如果您自定义了此字段，它将显示在定数变动栏的左侧"
                 difficulty = st.text_input("定数 *", value=default_values['difficulty'], key=f"mo_difficulty{form_key_suffix}",
-                                          help=f"必填。如 14.9, 15.0 等。{difficulty_help_text}")
+                                          help="只修改当前存档中的这条记录。可在保存后恢复导入值。")
             
             col3, col4 = st.columns(2)
             with col3:
@@ -501,33 +526,10 @@ def render_manual_override_ui(container, external_placeholder):
             
             # 处理表单提交
             if submitted:
-                # 生成/复用 song_id（手动填写专用）
-                # 后缀格式: _manual_<archive_id>_<record_idx>
-                # 防叠加: 检查原 song_id 是否已有 _manual_ 后缀
-                archive_id = db_handler.load_save_archive(st.session_state.username, st.session_state.archive_name)
-                
-                # 确定当前记录的索引
-                if editing_idx == 0:
-                    # 新建记录：使用当前记录数量作为索引
-                    record_idx = len(records)
-                else:
-                    # 编辑已有记录：使用 order_in_archive
-                    record_idx = editing_idx - 1
-                
-                # 检查原 song_id 是否已有 _manual_ 后缀
-                manual_suffix_pattern = r'_manual_\d+_\d+$'
-                if re.search(manual_suffix_pattern, song_id):
-                    # 已有后缀，复用
-                    final_song_id = song_id
-                else:
-                    # 生成新后缀
-                    base_song_id = song_name or "unknown"
-                    final_song_id = f"{base_song_id}_manual_{archive_id}_{record_idx}"
-                
                 form_data = {
                     'song_name': song_name,
                     'artist': artist,
-                    'song_id': final_song_id,
+                    'song_id': song_id or song_name,
                     'chart_type': chart_type,
                     'level_index': level_index,
                     'difficulty': difficulty,
@@ -551,15 +553,8 @@ def render_manual_override_ui(container, external_placeholder):
                     for error in errors:
                         st.warning(f"• {error}")
                 else:
-                    # 计算 rating（如果需要）
-                    if auto_calc_rating:
-                        # 注意：difficulty 现在可以是字符串，compute_rating 会自动处理
-                        ds = complete_data['chart_data'].get('difficulty', 0)
-                        if game_type == 'maimai':
-                            complete_data['dx_rating'] = compute_rating(ds=ds, score=complete_data.get('achievement', 0))
-                        else:
-                            complete_data['chuni_rating'] = compute_chunithm_rating(ds=ds, score=complete_data.get('achievement', 0))
-                    
+                    edit_record_constants(complete_data, previous, auto_rating=auto_calc_rating)
+
                     # 保存记录 - 使用 _mo_editing_idx 确定操作目标
                     editing_idx = st.session_state._mo_editing_idx
                     save_success = False
@@ -627,6 +622,7 @@ def render_manual_override_ui(container, external_placeholder):
                                 st.session_state.records,
                                 st.session_state.archive_name
                             )
+                            st.session_state._mo_revision = st.session_state.get('_mo_revision', 0) + 1
                             st.toast("💾 更改已同步到数据库！")
                         except Exception as e:
                             st.error(f"❌ 数据库保存失败: {e}")
@@ -698,16 +694,8 @@ def update_record_grid(grid, external_placeholder):
                 except (ValueError, SyntaxError):
                     return "Invalid chart data occurs when trying to save edited records."
 
-            # 自动计算和填充成绩相关信息
-            # 注意：difficulty 现在可以是字符串，compute_rating 会自动处理
-            difficulty_val = chart_data.get('difficulty', 0)
-            if game_type == "maimai":
-                # 计算dx_rating
-                r['dx_rating'] = compute_rating(ds=difficulty_val, score=r.get('achievement', 0.0))
-            if game_type == "chunithm":
-                # 计算chuni_rating
-                r['chuni_rating'] = compute_chunithm_rating(ds=difficulty_val, score=r.get('achievement', 0))
-            
+            recalculate_record_rating(r, game_type)
+
             # 确保play_count字段被保留（deepcopy应该已经保留了，但这里明确确保）
             if 'play_count' not in r and 'playCount' in r:
                 r['play_count'] = r.get('playCount', 0)
@@ -1031,7 +1019,7 @@ def sort_session_records_standard(cur_game_type, sort_scope, sort_method, sort_o
         elif sort_method == 1:  # 单曲Rating
             return record.get('dx_rating' if cur_game_type == 'maimai' else 'chuni_rating', 0)
         else:  # 定数
-            return record.get('chart_data', {}).get('difficulty', 0)
+            return safe_parse_difficulty(record.get('chart_data', {}).get('difficulty'))
     
     reverse = (sort_order == 0)  # 0=降序
     

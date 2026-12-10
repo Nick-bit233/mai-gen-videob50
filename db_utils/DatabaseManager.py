@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple, Any
 from contextlib import contextmanager
 import uuid
 from pathlib import Path
+from db_utils.record_constants import CONSTANT_COLUMNS, add_constant_columns, effective_constant
 
 class DatabaseManager:
     """
@@ -67,6 +68,7 @@ class DatabaseManager:
                 cursor.executescript(schema_sql)
                 conn.commit()
                 print("Database initialized successfully.")
+            add_constant_columns(conn)
     
     def get_schema_version(self) -> str:
         """Get the current database schema version"""
@@ -348,9 +350,10 @@ class DatabaseManager:
         """Get all charts associated with an archive (of every records)"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('''
+            cursor.execute(f'''
                 SELECT
                     r.id AS record_id,
+                    {', '.join('r.' + col for col in CONSTANT_COLUMNS)},
                     r.archive_id,
                     r.order_in_archive,
                     r.clip_title_name,
@@ -378,6 +381,7 @@ class DatabaseManager:
             charts = []
             for row in results:
                 row_dict = dict(row)
+                row_dict['difficulty'] = effective_constant(row_dict, row_dict['difficulty'])
                 if row_dict.get('video_metadata'):
                     row_dict['video_metadata'] = json.loads(row_dict['video_metadata'])
                 charts.append(row_dict)
@@ -492,7 +496,8 @@ class DatabaseManager:
             # Fields for the records table
             record_fields = [
                 'order_in_archive', 'achievement', 'fc_status', 'fs_status', 
-                'dx_score', 'dx_rating', 'chuni_rating', 'play_count', 'clip_title_name', 'raw_data'
+                'dx_score', 'dx_rating', 'chuni_rating', 'play_count', 'clip_title_name', 'raw_data',
+                *CONSTANT_COLUMNS,
             ]
             
             # Prepare for insertion
@@ -531,9 +536,10 @@ class DatabaseManager:
         """Get a single record by ID, joined with other tables"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('''
+            cursor.execute(f'''
                 SELECT
                     r.id AS record_id,
+                    {', '.join('r.' + col for col in CONSTANT_COLUMNS)},
                     r.archive_id,
                     r.chart_id,
                     r.order_in_archive,
@@ -574,6 +580,7 @@ class DatabaseManager:
             row = cursor.fetchone()
             if row:
                 record = dict(row)
+                record['difficulty'] = effective_constant(record, record['difficulty'])
                 # Parse JSON fields
                 if record.get('raw_data'):
                     record['raw_data'] = json.loads(record['raw_data'])
@@ -627,9 +634,10 @@ class DatabaseManager:
         """
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('''
+            cursor.execute(f'''
                 SELECT
                     r.id AS record_id,
+                    {', '.join('r.' + col for col in CONSTANT_COLUMNS)},
                     r.archive_id,
                     r.chart_id,
                     r.order_in_archive,
@@ -674,6 +682,7 @@ class DatabaseManager:
             parsed_results = []
             for row in results:
                 row_dict = dict(row)
+                row_dict['difficulty'] = effective_constant(row_dict, row_dict['difficulty'])
                 if retrieve_raw_data and row_dict.get('raw_data'):
                     row_dict['raw_data'] = json.loads(row_dict['raw_data'])
                 if row_dict.get('video_metadata'):
@@ -685,7 +694,7 @@ class DatabaseManager:
         """Gets all records for an archive without joining other tables."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute('SELECT * FROM records WHERE archive_id = ?', (archive_id,))
+            cursor.execute('SELECT * FROM records WHERE archive_id = ? ORDER BY order_in_archive, id', (archive_id,))
             return [dict(row) for row in cursor.fetchall()]
 
     def delete_records(self, record_ids: List[int]):
