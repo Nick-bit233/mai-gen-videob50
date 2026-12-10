@@ -8,7 +8,9 @@ from copy import deepcopy
 from utils.PathUtils import *
 from utils.PageUtils import get_db_manager, process_username, get_game_type_text
 from db_utils.DatabaseDataHandler import get_database_handler
-from utils.DataUtils import load_metadata, search_songs, level_label_to_index, chart_type_value2str, compute_chunithm_rating, compute_rating
+from utils.DataUtils import chart_type_value2str, safe_parse_difficulty
+from utils.custom_chart_search import archive_region, chart_choices, custom_chart_record
+from utils.regional_catalog import CatalogError, REGIONS, load_catalog
 from utils.ChartUtils import (
     get_chart_type_options, get_level_index_options,
     get_fc_status_options, get_fs_status_options,
@@ -20,7 +22,6 @@ from utils.AssetManager import AssetManager
 from utils.excel_import_ui import render_excel_import
 from db_utils.record_constants import effective_constant
 from utils.archive_edit import edit_record_constants, restore_imported_constant, recalculate_record_rating
-from utils.DataUtils import safe_parse_difficulty
 
 # 检查streamlit扩展组件安装情况
 try:
@@ -29,23 +30,12 @@ except ImportError:
     st.error("缺少streamlit-sortables库，请更新软件发布包的运行环境，否则无法正常使用拖拽排序功能。")
     st.stop()
 
-try:
-    from streamlit_searchbox import st_searchbox
-except ImportError:
-    st.error("缺少streamlit-searchbox库，请更新软件发布包的运行环境，否则无法正常使用搜索功能。")
-    st.stop()
-
 # Initialize database handler
 db_handler = get_database_handler()
 level_label_lists = {
     "maimai": ["BASIC", "ADVANCED", "EXPERT", "MASTER", "RE:MASTER"],
     "chunithm": ["BASIC", "ADVANCED", "EXPERT", "MASTER", "ULTIMA"]
 }
-
-# 加载歌曲数据（根据游戏类型）
-@st.cache_data
-def get_songs_data(game_type="maimai"):
-    return load_metadata(game_type=game_type)
 
 # 获取当前游戏类型（从session_state或默认值）
 def get_current_game_type():
@@ -105,48 +95,6 @@ def create_empty_archive_meta(game_type="maimai", sub_type="custom"):
         "sub_type": sub_type,
         "game_version": "latest",
     }
-
-
-def create_empty_record(chart_data, index, game_type="maimai"):
-    """Creates a blank template for a new record."""
-    prefix = st.session_state.get("generate_setting", {}).get("clip_prefix", "Clip")
-    add_name_index = st.session_state.get("generate_setting", {}).get("auto_index", True)
-    auto_all_perfect = st.session_state.get("generate_setting", {}).get("auto_all_perfect", True)
-
-    record_template =  {
-                "chart_data": chart_data,
-                "order_in_archive": index - 1,
-                "clip_title_name": f"{prefix}_{index}" if add_name_index else prefix,
-                "play_count": 0
-            }
-    
-    # 自动填充理论值成绩
-    # 注意：difficulty 现在可以是字符串（如 "14.9", "?", "暂无"）
-    # compute_rating 和 compute_chunithm_rating 会自动处理非数字情况
-    ds = chart_data.get('difficulty', 0)
-
-    match game_type:
-        case "maimai":
-            max_acc, max_dx_score = (101.0, chart_data.get('max_dx_score', 0)) if auto_all_perfect else (0.0, 0)
-            record_template.update({
-                "achievement": max_acc,
-                "fc_status": "app" if auto_all_perfect else "none",
-                "fs_status": "fsdp" if auto_all_perfect else "none",
-                "dx_rating": compute_rating(ds=ds, score=max_acc) if auto_all_perfect else 0,
-                "dx_score": max_dx_score,
-            })
-        case "chunithm":
-            max_score = 1010000 if auto_all_perfect else 0
-            record_template.update({
-                "achievement": max_score,
-                "fc_status": "ajc" if auto_all_perfect else "none",
-                "fs_status": "fcr" if auto_all_perfect else "none",
-                "chuni_rating": compute_chunithm_rating(ds=ds, score=max_score) if auto_all_perfect else 0.0,
-            })
-        case _:
-            raise ValueError(f"Unsupported game type: {game_type}")
-    
-    return record_template
 
 
 def save_current_metadata():
@@ -675,6 +623,55 @@ def render_manual_override_ui(container, external_placeholder):
                             st.rerun()
 
 
+def search_custom_chart(game):
+    archive = st.session_state.archive_name
+    default = archive_region(st.session_state.archive_meta.get("game_version"), st.session_state.records)
+    region = st.radio("新增谱面的定数来源", list(REGIONS), format_func=REGIONS.get,
+                      index=list(REGIONS).index(default), key=f"add_region_{game}_{archive}", horizontal=True)
+    try:
+        catalog = load_catalog(game)
+    except CatalogError as exc:
+        st.info(str(exc))
+        return
+    labels = level_label_lists[game]
+    level_index = st.radio("谱面难度", range(len(labels)), index=3, format_func=labels.__getitem__,
+                           horizontal=True, key=f"add_level_{game}_{archive}")
+    st.caption(f"{REGIONS[region]} · {catalog.versions[region]} · 曲库版本 {catalog.revision}")
+    query = st.text_input("按曲名、曲师或别名搜索", key=f"add_query_{game}_{archive}")
+    if not query.strip():
+        return
+    choices = chart_choices(catalog, query, region, level_index)
+    if not choices:
+        st.info("所选区服和难度没有匹配的谱面。")
+        return
+    selection_key = f"add_chart_{game}_{archive}_{region}_{level_index}_{catalog.revision}"
+    choice = st.selectbox("匹配的谱面", choices, index=None,
+                          format_func=lambda row: f"{row[2]} [{row[1]}] · {row[3]}",
+                          key=selection_key, placeholder="请选择一张谱面")
+    if choice is None:
+        return
+    settings = st.session_state.generate_setting
+    count = len(st.session_state.records)
+    title = settings.get("clip_prefix", "Clip")
+    if settings.get("auto_index", True):
+        title += f"_{count + 1}"
+    record = custom_chart_record(catalog, choice, level_index, region, order=count, title=title,
+                                 perfect=settings.get("auto_all_perfect", True))
+    constant = record["imported_constant"]
+    st.caption(f"定数 {constant if constant is not None else '未知'} · {record['constant_source']}")
+    already_added = any((item.get("stable_song_id") or item["chart_data"]["song_id"]) == choice[0]
+                        and item["chart_data"]["chart_type"] == record["chart_data"]["chart_type"]
+                        and item["chart_data"]["level_index"] == level_index for item in st.session_state.records)
+    if already_added:
+        st.caption("当前存档已包含这张谱面。")
+    if st.button("➕ 添加选中歌曲", disabled=already_added):
+        st.session_state.records.append(record)
+        st.session_state.pop('_editor_showing_records', None)
+        st.session_state.pop('_pending_edited_records', None)
+        st.session_state._force_refresh_editor = True
+        st.success("已添加到草稿，点击“提交存档修改”保存。")
+
+
 def update_record_grid(grid, external_placeholder):
 
     # data_editor组件工具函数
@@ -708,7 +705,6 @@ def update_record_grid(grid, external_placeholder):
             save_current_archive()
     else:  # 自动填充模式的实现
         with external_placeholder.container():
-            st.session_state.cur_search_level_index = 3  # 默认搜索MASTER难度
 
             st.markdown("##### 搜索并添加新记录")
             with st.expander("添加记录设置", expanded=True):
@@ -718,50 +714,7 @@ def update_record_grid(grid, external_placeholder):
                 st.session_state.generate_setting['auto_index'] = st.checkbox("自动为标题添加后缀序号", value=True)
                 st.session_state.generate_setting['auto_all_perfect'] = st.checkbox("自动填充理论值成绩", value=True)
             
-            lv_col1, lv_col2 = st.columns([3, 1])
-            with lv_col1:
-
-                level_label_options = level_label_lists.get(cur_game_type,
-                                                            ["BASIC", "ADVANCED", "EXPERT", "MASTER", "RE:MASTER"])
-                level_label = st.radio("选择难度（选择和切换后需要点击确定）", level_label_options, index=st.session_state.cur_search_level_index, horizontal=True)
-                level_index = level_label_to_index(cur_game_type, level_label)
-                level_label_tips = st.empty()
-
-            with lv_col2:
-                extra_tips = ""
-                if st.button("确定", type="primary", width="stretch"):
-                    st.session_state.cur_search_level_index = level_index
-                    if level_index >= 4:
-                        extra_tips = f"（注：如果乐曲不存在{level_label}难度，将不会显示在搜索栏中，请切换到其他难度）"
-                current_level_label =  level_label_lists.get(
-                        cur_game_type, ['BASIC', 'ADVANCED', 'EXPERT', 'MASTER', 'RE:MASTER']) [st.session_state.cur_search_level_index]
-                level_label_tips.markdown(
-                    f"> 当前搜索的谱面难度: **{ current_level_label }** {extra_tips}"
-                )
-
-            col1, col2 = st.columns([3, 1])
-            with col1:
-                # 根据当前游戏类型动态加载歌曲数据
-                current_songs_data = get_songs_data(cur_game_type)
-                print(f"Loaded {len(current_songs_data)} songs for game type {cur_game_type}, current level index: {level_index}")
-                search_result = st_searchbox(
-                    lambda q: search_songs(q, current_songs_data, cur_game_type, level_index),
-                    placeholder="输入关键词搜索歌曲 (支持：歌曲名 / 曲师名 / 歌曲别名)",
-                    key="searchbox"
-                )
-            with col2:
-                st.write("") # Spacer
-                st.write("") # Spacer
-                if st.button("➕ 添加选中歌曲", disabled=not search_result, width="stretch"):
-                    print(f"Search result: {search_result}")
-                    new_index = len(st.session_state.records) + 1
-                    new_record = create_empty_record(search_result, game_type=cur_game_type, index=new_index)
-                    st.session_state.records.append(new_record)
-                    # 清除编辑器缓存，下次加载时重新生成显示数据
-                    if '_editor_showing_records' in st.session_state:
-                        del st.session_state._editor_showing_records
-                    st.session_state._force_refresh_editor = True
-                    st.success("已添加空白记录")
+            search_custom_chart(cur_game_type)
 
         with grid.container(border=False):
             game_type = st.session_state.archive_meta.get("game_type", "maimai")
@@ -1272,14 +1225,12 @@ with st.container(border=True):
 
     with st.container(border=True):
         with st.expander("新建存档选项", expanded=False):
-            st.session_state.archive_meta['game_version'] = st.selectbox(
-                "存档游戏版本（默认与数据库保持最新）",
-                options=["latest"],
-                index=0
-            )
+            new_region = st.radio('新存档的默认区服', list(REGIONS), format_func=REGIONS.get, horizontal=True)
 
         if st.button("新建空白存档"):
-            archive_id, archive_name = db_handler.create_new_archive(username, sub_type="custom", game_type=G_type)
+            archive_id, archive_name = db_handler.create_new_archive(username, sub_type="custom", game_type=G_type, game_version=new_region.upper())
+            st.session_state.archive_meta = create_empty_archive_meta(G_type)
+            st.session_state.archive_meta["game_version"] = new_region.upper()
             st.session_state.archive_meta['game_type'] = G_type
             st.session_state.archive_name = archive_name
             st.session_state.records = []
@@ -1297,13 +1248,10 @@ if 'archive_name' in st.session_state and st.session_state.archive_name:
     with tab1:
         st.markdown("#### 编辑当前分表")
 
-        rating_compute_options = ["最新", "国服"]
         metadata_edit_options = ["自动填充", "手动填写"]
         if st.session_state.pop('_excel_switch_manual', False):
             st.session_state.metadata_edit_method = '手动填写'
             st.session_state['metadata_edit_method_widget'] = '手动填写'
-        if 'rating_compute_method' not in st.session_state:
-            st.session_state.rating_compute_method = rating_compute_options[0]
         if 'metadata_edit_method' not in st.session_state:
             st.session_state.metadata_edit_method = metadata_edit_options[0]
         with st.expander("分表编辑方式选项", expanded=True):
@@ -1315,16 +1263,10 @@ if 'archive_name' in st.session_state and st.session_state.archive_name:
                 key='metadata_edit_method_widget',
                 horizontal=True
             )
-            st.session_state.rating_compute_method = st.radio(
-                "自动填充时，选择单曲Rating计算方式（仅供参考，实际以游戏内为准）",
-                options=rating_compute_options,
-                index=0,
-                horizontal=True
-            )
         if st.session_state.metadata_edit_method == "自动填充":
             st.warning(""" **自动填充模式说明** 
                 \n - 仅需在下方表格中填写或修改您的**成绩数据**：即达成率/分数、标记、游玩次数等，其余数据将会自动计算并填充。
-                \n - 如果要添加一条新的记录，请使用下方的搜索控件搜索谱面数据库，请注意必须先确定搜索的的谱面难度分类。
+                \n - 如果要添加一条新的记录，请使用下方的搜索控件搜索谱面数据库，可以按区服和谱面难度筛选。
                 \n - 如果要更改一条已有记录的谱面难度，请先删除此记录，然后从上方选择正确的难度分类重新添加。
                 \n - 在下方表格添加、删除和修改成绩数据内容后，**请务必点击'提交存档修改'按钮！未保存修改的情况下刷新页面将导致修改内容丢失！**""", icon="⚠️")
         else:
@@ -1392,11 +1334,7 @@ if 'archive_name' in st.session_state and st.session_state.archive_name:
             index=0 if st.session_state.archive_meta["game_type"] == "maimai" else 1,
             horizontal=True
         )
-        st.session_state.archive_meta['game_version'] = st.selectbox(
-            "修改存档游戏版本（默认与数据库保持最新）",
-            options=["latest"],
-            index=0
-        )
+        st.caption(f"存档版本：{st.session_state.archive_meta.get('game_version', 'latest')}")
         if st.button("提交修改"):
             save_current_metadata()
 
