@@ -108,6 +108,19 @@ class RegionalCatalogTests(unittest.TestCase):
 
 
 class JacketTests(unittest.TestCase):
+    def test_replacing_a_cover_does_not_reuse_the_old_song_cache(self):
+        with patch("utils.AssetManager.load_catalog") as loader, patch(
+                "utils.AssetManager.query_songs_metadata", return_value={"image_code_otoge": "old.png"}):
+            lookup = loader.return_value.song
+            lookup.return_value = {"id": "song1", "jackets": [OSS]}
+            before, _, _ = AssetManager._sources("maimai", "Example", None, "song1")
+            new_url = OSS.replace("sample.png", "new.png")
+            lookup.return_value = {"id": "song1", "jackets": [new_url]}
+            after, local, urls = AssetManager._sources("maimai", "Example", None, "song1")
+            self.assertNotEqual(before, after)
+            self.assertEqual(local, [after])
+            self.assertEqual(urls, [new_url])
+
     def test_mirror_outage_or_bad_image_falls_back_then_reads_offline(self):
         buffer = BytesIO()
         Image.new("RGB", (17,17), "teal").save(buffer, "PNG")

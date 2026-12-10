@@ -86,8 +86,13 @@ class AssetManager:
             song = None
         urls = list(song.get("jackets", [])) if song else []
         paths = []
-        if song:
-            token = "v2-" + urlsafe_b64encode(song["id"].encode("utf-8")).decode("ascii").rstrip("=")
+        if urls:
+            primary = urlsplit(urls[0])
+            # The release may replace a song's cover. Cache the named artwork so
+            # a later release with a new OSS object immediately gets the new art.
+            token = "v2-" + primary.hostname.split(".")[0] + "-" + Path(primary.path).name
+            if not _safe_component(token):
+                token = "v2-" + urlsafe_b64encode(song["id"].encode("utf-8")).decode("ascii").rstrip("=")
             if _safe_component(token):
                 paths.append(Path(cls.get_storage_path(game, token)))
         try:
@@ -96,10 +101,13 @@ class AssetManager:
             legacy = {}
         code = legacy.get("image_code_otoge")
         if isinstance(code, str) and _safe_component(code):
-            paths.append(Path(cls.get_storage_path(game, code)))
-            urls.append(f"{get_otoge_db_api_endpoint(game)}/{quote(code)}")
+            otoge_url = f"{get_otoge_db_api_endpoint(game)}/{quote(code)}"
+            if not urls or otoge_url in urls:
+                paths.append(Path(cls.get_storage_path(game, code)))
+            if not song or not song.get("jackets"):
+                urls.append(otoge_url)
         dx_code = legacy.get("image_code_dxrating")
-        if game == "maimai" and isinstance(dx_code, str) and _safe_component(dx_code):
+        if game == "maimai" and not (song and song.get("jackets")) and isinstance(dx_code, str) and _safe_component(dx_code):
             urls.append(f"{get_dxrating_api_endpoint(game)}/{quote(dx_code)}.jpg")
             if not paths:
                 paths.append(Path(cls.get_storage_path(game, "dx-" + dx_code)))
