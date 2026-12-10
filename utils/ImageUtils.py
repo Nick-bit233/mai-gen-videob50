@@ -694,7 +694,8 @@ class ChuniImageGenerater:
                 with Image.open(header_path) as header:
                     header = header.convert("RGBA")
                     _temp_img.paste(header, (1448, 830), header)
-                constant_offset = self.asset_paths.get("constant_text_offset", (0, 0))
+                options = self.style_config.get("options", {})
+                constant_offset = options.get("constant_text_offset", (0, 0))
                 for version, text, text_pos in constants["columns"]:
                     fallback = "logo_cn_2027.png" if version == "cn" else "logo_latest_mate.png"
                     logo_path = self.asset_paths.get(f"constant_logo_{version}", f"{asset_root}/{fallback}")
@@ -710,13 +711,13 @@ class ChuniImageGenerater:
                         font_color=(77, 77, 77), h_align="center")
 
                 # 加载分数
-                score_offset = self.asset_paths.get("score_number_offset", (0, 0))
+                score_offset = options.get("score_number_offset", (0, 0))
                 score_pos = (706 + int(score_offset[0]), 958 + int(score_offset[1]))
                 score = self.ScoreLoader(record_detail["score"])
                 _temp_img.paste(score, score_pos, score)
                 
                 # 加载Rating值
-                rating_offset = self.asset_paths.get("rating_number_offset", (0, 0))
+                rating_offset = options.get("rating_number_offset", (0, 0))
                 rating_pos = (1216 + int(rating_offset[0]), 980 + int(rating_offset[1]))
                 rating = self.RatingLoader(record_detail['ra'])
                 _temp_img.paste(rating, rating_pos, rating)

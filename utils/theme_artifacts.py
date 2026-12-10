@@ -19,11 +19,16 @@ def file_reference(path):
 def image_recipe(game, style):
     paths = style.get("asset_paths", {})
     keys = ["score_image_base", "ui_font", "score_image_assets_path"]
+    recipe = {"layout_version": 2, "game": game, "mode": None}
     if game == "chunithm":
-        keys += ["constant_header_compare", "constant_header_single", "constant_logo_cn", "constant_logo_latest"]
-    return {"layout_version": 2, "game": game,
-            "mode": constant_mode(style) if game == "chunithm" else None,
-            "assets": {key: file_reference(paths.get(key)) for key in keys}}
+        keys += ["constant_header_compare", "constant_header_single", "constant_logo_cn", "constant_logo_latest", "rating_number_assets"]
+        recipe["layout_version"] = 3
+        recipe["mode"] = constant_mode(style)
+        options = style.get("options", {})
+        recipe["offsets"] = {key: list(options.get(key, (0, 0))) for key in
+                             ("score_number_offset", "rating_number_offset", "constant_text_offset")}
+    recipe["assets"] = {key: file_reference(paths.get(key)) for key in keys}
+    return recipe
 
 
 def metadata_path(path):

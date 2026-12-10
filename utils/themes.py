@@ -204,13 +204,14 @@ mate_style["asset_paths"].update({
     "content_bg_video": os.path.join(default_static_dir, "bg_clips/opening_bg_chunithm_mate.mp4"),
     "score_image_assets_path": os.path.join(default_static_dir, "images/Chunithm_MATE"),
     "score_image_base": os.path.join(default_static_dir, "images/Chunithm_MATE/ConstantDisplay/content_base.png"),
-    "score_number_offset": (-10, -7),
-    "rating_number_offset": (-2, -14),
-    # constant values sit a little higher, closer under the version logos
-    "constant_text_offset": (0, -10),
     # rating digits are shared by every CHUNITHM version and only change colour
     # with the rating band, so MATE reads the common set
     "rating_number_assets": os.path.join(default_static_dir, "images/Chunithm/Numbers/RatingNumber"),
+})
+mate_style["options"].update({
+    "score_number_offset": [-10, -7],
+    "rating_number_offset": [-2, -14],
+    "constant_text_offset": [0, -10],
 })
 DEFAULT_STYLES["chunithm"].append(mate_style)
 THEME_COLORS["chunithm"]["MATE"] = {
