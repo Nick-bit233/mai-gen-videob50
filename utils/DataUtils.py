@@ -1,7 +1,9 @@
 from importlib import metadata
 from typing import List
 import json
+import math
 import os
+import re
 import requests
 import base64
 import hashlib
@@ -10,6 +12,7 @@ import random
 from PIL import Image
 from typing import Dict, Union, Optional
 from functools import lru_cache
+from decimal import Decimal
 from lxml import etree
 
 # 服务器bucket用于转存融合过的的metadata
@@ -45,18 +48,12 @@ def safe_parse_difficulty(ds) -> float:
     Returns:
         解析成功返回浮点数，失败返回 0.0
     """
-    if ds is None:
+    if ds is None or isinstance(ds, bool):
         return 0.0
-    
-    # 已经是数值类型
-    if isinstance(ds, (int, float)):
-        return float(ds) if ds > 0 else 0.0
-    
-    # 字符串解析
     try:
-        val = float(str(ds).strip())
-        return val if val > 0 else 0.0
-    except (ValueError, TypeError):
+        val = float(ds)
+        return val if math.isfinite(val) and val > 0 else 0.0
+    except (ValueError, TypeError, OverflowError):
         return 0.0
 
 
@@ -128,7 +125,46 @@ def compute_rating(ds, score):
     ds_val = safe_parse_difficulty(ds)
     if ds_val <= 0:
         return 0
-    return int(ds_val * min(score, 100.5) * get_factor(score))
+    # Keep the floor exact at integer boundaries and preserve user-entered constants.
+    return int(Decimal(str(ds_val)) * Decimal(str(min(score, 100.5))) * Decimal(str(get_factor(score))))
+
+
+def compute_regional_rating(game, constant, score, fc_status, version):
+    if safe_parse_difficulty(constant) <= 0:
+        return 0
+    score = float(score)
+    limit = 1_010_000 if game == "chunithm" else 101
+    if not math.isfinite(score) or not 0 <= score <= limit:
+        raise ValueError("成绩超出游戏的有效范围。")
+    if game == "chunithm":
+        # Calculate in hundredths; the game truncates each chart's contribution.
+        ds = round(safe_parse_difficulty(constant) * 100)
+        points = int(score)
+        if points >= 1_009_000:
+            hundredths = ds + 215
+        elif points >= 1_007_500:
+            hundredths = ds + 200 + (points - 1_007_500) // 100
+        elif points >= 1_005_000:
+            hundredths = ds + 150 + (points - 1_005_000) // 50
+        elif points >= 1_000_000:
+            hundredths = ds + 100 + (points - 1_000_000) // 100
+        elif points >= 975_000:
+            hundredths = ds + (points - 975_000) // 250
+        elif points >= 900_000:
+            hundredths = ds - 500 + (points - 900_000) // 150
+        elif points >= 800_000:
+            hundredths = (ds - 500) * (points - 700_000) // 200_000
+        else:
+            hundredths = (ds - 500) * max(0, points - 500_000) // 600_000
+        return max(0, hundredths) / 100
+    value = compute_rating(constant, float(score))
+    # CiRCLE introduced a one-point bonus for AP/AP+. CN's equivalent
+    # version is 2027; snapshots identify it by its regional version label.
+    label = str(version).casefold()
+    ap_bonus = ("circle" in label or "magical" in label or
+                any(int(year) >= 2027 for year in re.findall(r"20\d{2}", label)))
+    return value + int(ap_bonus and safe_parse_difficulty(constant) > 0
+                       and str(fc_status).lower() in ("ap", "app", "ap+"))
 
 # Compute Chunithm rating for a single song
 def compute_chunithm_rating(ds, score):
@@ -1247,7 +1283,7 @@ def mgbl_to_unified(mgbl_scores: list, params: dict = None) -> list:
                 "level_index": score["difficultyId"],
                 "chart_type": chart_type_str2value(score["type"].lower(), fish_record_style=False)
             },
-            "achievement": score.get("achievement", "101.0000%").rstrip("%"),
+            "achievement": str(score["achievement"]).rstrip("%"),
             "fc_status": score.get("combo", "none"),
             "fs_status": score.get("sync", "none"),
             "dx_score": score.get("dxScore", 0),
@@ -1353,6 +1389,8 @@ def mujs_to_unified(mujs_data: list, params: dict = None) -> list:
     """
 
     def get_song_by_munet_id(id: int):
+        if params.get("regional"):
+            return None  # The regional catalog resolves MuNET's numeric ID after parsing.
         chart_type = 0 if id < 10000 else 1
         song = index_songs_metadata("maimai", "fish", id, chart_type)
         if not song:
@@ -1448,7 +1486,7 @@ def mujs_to_unified(mujs_data: list, params: dict = None) -> list:
             title = song.get("title", "") if song else ""
             artist = song.get("artist", None) if song else None
             chart_type = 0 if music_id < 10000 else 1
-            if not title:
+            if not title and not params.get("regional"):
                 print(f"Warning: 无法在水鱼id中找到{music_id}对应的歌曲元数据，已跳过该成绩。")
                 continue
                 
@@ -1465,6 +1503,7 @@ def mujs_to_unified(mujs_data: list, params: dict = None) -> list:
 
             unified.append({
                 "query": {
+                    "id": music_id,
                     "title": title,
                     "artist": artist,
                     "level_index": level_index,

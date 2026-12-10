@@ -174,10 +174,17 @@ def _select_scores(snapshot, mode):
     return selected
 
 
-def build_oauth_archive(snapshot, username, mode="b50"):
+def build_oauth_archive(snapshot, username, mode="b50", *, region="provider", catalog=None):
     from utils.DataUtils import fish_to_new_record_format, lxns_to_new_record_format
     from utils.user_gamedata_handlers import GAME_VERSION_LABELS
 
+    if region != "provider":
+        from utils.regional_scores import archive_from_scores, oauth_entries
+        if catalog is None:
+            from utils.regional_catalog import load_catalog
+            catalog = load_catalog(snapshot.game_type)
+        return archive_from_scores(oauth_entries(snapshot), snapshot.game_type, username, catalog, region,
+                                   split=mode == "b50", tag="ap" if mode == "apb50" else "")
     selected = select_scores(snapshot, mode)
     converter = fish_to_new_record_format if snapshot.provider == "fish" else lxns_to_new_record_format
     try:
@@ -186,6 +193,8 @@ def build_oauth_archive(snapshot, username, mode="b50"):
         raise OAuthError("选中成绩尚未匹配本地曲库，请先在首页更新元数据后重试保存。") from None
     for i, record in enumerate(records):
         record["order_in_archive"] = len(records) - i
+        record.update(imported_constant=selected[i]["ds"], constant_region="provider",
+                      constant_source=snapshot.provider, constant_version="查分器原值")
     rating = sum(record["dx_rating"] if snapshot.game_type == "maimai" else record["chuni_rating"] for record in records)
     return {
         "game_type": snapshot.game_type, "sub_type": "ap" if mode == "apb50" else "best",

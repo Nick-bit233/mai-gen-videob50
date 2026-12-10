@@ -6,6 +6,7 @@ import traceback
 from datetime import datetime
 from utils.user_gamedata_handlers import fetch_user_gamedata, unify_user_gamedata
 from utils.score_oauth_ui import render_score_oauth
+from utils.score_import_ui import render_file_import
 from utils.score_oauth import OAuthError
 from utils.PageUtils import process_username, get_game_type_text
 from db_utils.DatabaseDataHandler import get_database_handler
@@ -237,7 +238,7 @@ def handle_new_data(username: str, source: str, params: dict = None):
     raw_file_path = f"{get_user_base_dir(username)}/{username}_{source}_raw_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
     try:
         # 重构：查分，并创建存档，原始数据缓存于raw_file_path
-        if source in ["mgbl", "html", "dxjs", "mujs"]:
+        if source in ["mgbl", "html", "dxjs", "dxcsv", "mujs", "chuni"]:
             new_archive_data = unify_user_gamedata(
                 raw_file_path=raw_file_path,
                 source=source,
@@ -467,116 +468,10 @@ if st.session_state.get('config_saved', False):
         with st.expander(":snowflake: 从落雪查分器获取（OAuth）"):
             render_score_oauth("lxns", G_type, username, handle_new_data)
 
-        # Data from DX Web (INTL/JP Server)
-        with st.expander("🌏 手动导入数据 (国际服/日服)"):
-            st.warning("✅ 我们的国际服/日服数据书签页导入工具Mai-gen Booklet绝赞测试中!")
-            if G_type == "maimai":
-                st.write("请将获取的数据文本粘贴到下方输入框中，并选择对应的数据源类型和其他信息。")
-
-                if st.button("💡 点击查看数据获取指南", key="read_other_data_import_guide"):
-                    other_data_import_guide()
-
-                DATA_SOURCE_OPTIONS = ["官网-MGBL (推荐)", "官网-HTML (仅基础信息)", "DXrating", "MuNET网站导出的JSON"]
-                MGBL_VERSION_OPTIONS = ["自动区分B15版本", "不筛选 (取全版本最高50条成绩, 进行有特殊筛选的生成时推荐)"]
-                DXJS_EXPORT_OPTIONS = ["B50记录JSON (自动区分B15)", "所有记录JSON (不区分版本)"]
-                # MuNET导出谱面成绩只有乐曲id，当前metadata不包含国服以外曲目的id，暂时无法查曲目
-                MUJS_VERSION_OPTIONS = ["默认B50 (特殊筛选条件不可用)"] #, "全部成绩 (自动区分版本, 不准确)", "全部成绩 (不区分版本)"]
-                VERSION_OPTIONS = ["国际服 (CiRCLE & CiRCLE PLUS)", "日服 (CiRCLE & CiRCLE PLUS)", "全版本 (取全曲最高50条成绩，生成AP50/FC50时推荐)"]
-                KEEP_FLOOR_OPTIONS = ["不保留", "保留"]
-                FILTER_TAG_OPTIONS = ["无筛选 (根据版本区分B35+B15或整体B50)", "极50 (只筛选FC以上成绩)", "神50 (只筛选AP以上成绩)"]
-
-                data_source = st.radio("选择导入的数据源类型：", options=DATA_SOURCE_OPTIONS, key="data_source")
-
-                if data_source == DATA_SOURCE_OPTIONS[0]:
-                    mgbl_version = st.radio("B15筛选设置", options=MGBL_VERSION_OPTIONS, key="mgbl_version")
-                else:
-                    mgbl_version = None
-
-                if data_source == DATA_SOURCE_OPTIONS[2]:
-                    dxjs_export = st.radio("导出的JSON类型", options=DXJS_EXPORT_OPTIONS, key="dxjs_export_option")
-                    st.radio("B15筛选模式取决于JSON类型", options=("自动: 前35条为B35, 后续为B15" if dxjs_export == DXJS_EXPORT_OPTIONS[0] else "不筛选 (取全版本最高50条成绩)"), key="dxjs_version")
-                    if dxjs_export == DXJS_EXPORT_OPTIONS[0]:
-                        st.info("ℹ️ dxrating.net导出的B50记录JSON仅包括基础成绩. 如需要FC/FS状态等, 请在后续步骤手动编辑.")
-                else:
-                    dxjs_export = None
-
-                if data_source == DATA_SOURCE_OPTIONS[3]:
-                    st.info("""ℹ️ 由于乐曲元数据来源限制, 对于国服未实装的曲目无法查询到曲名、定数等。请手动补全您需要的部分。
-                            \n这些曲目仅能保留谱面成绩、等级(Expert/Master等)、类型(SD/DX), 但成绩之间在B35/B15的相对顺序保持一致。您可以根据相对顺位与成绩后的小数点填入标题等您需要的信息。""")
-                    mujs_version = st.radio("读取成绩类型", options=MUJS_VERSION_OPTIONS, key="mujs_version")
-                else:
-                    mujs_version = None
-
-                # Show filter_tag radio only when the selected data source supports filtering
-                show_filter = (
-                    data_source in [DATA_SOURCE_OPTIONS[0]]
-                    or (data_source == DATA_SOURCE_OPTIONS[2] and dxjs_export != DXJS_EXPORT_OPTIONS[0])
-                    # or (data_source == DATA_SOURCE_OPTIONS[3] and mujs_version != MUJS_VERSION_OPTIONS[0])
-                )
-                if show_filter:
-                    filter_tag = st.radio("特殊筛选条件", options=FILTER_TAG_OPTIONS, key="filter_tag")
-                    keep_floor = st.radio("B35/B15范围外的地板同分谱面", options=KEEP_FLOOR_OPTIONS, key="keep_floor")
-                else:
-                    filter_tag = None
-                    keep_floor = None
-
-                data_input = st.text_area("请粘贴获取到的原始数据", height=200)
-
-                if st.button("从粘贴内容创建新存档"):
-                    if data_input:
-                        # 配置参数并调用数据处理函数
-                        query_type = "all"
-                        query_filter = {}
-
-                        if data_source == DATA_SOURCE_OPTIONS[0]:
-                            file_type = "mgbl"
-                        elif data_source == DATA_SOURCE_OPTIONS[1]:
-                            file_type = "html"
-                            query_type = "best"
-                        elif data_source == DATA_SOURCE_OPTIONS[2]:
-                            file_type = "dxjs"
-                            query_type = "best" if dxjs_export == DXJS_EXPORT_OPTIONS[0] else "all"
-                        elif data_source == DATA_SOURCE_OPTIONS[3]:
-                            file_type = "mujs"
-                            query_type = "best" if mujs_version == MUJS_VERSION_OPTIONS[0] else "all"
-
-                        # Only the variable matching the current file_type's prefix should be non-None
-                        if file_type == "mgbl" and mgbl_version:
-                            query_filter["b15_versions"] = -1 if mgbl_version == MGBL_VERSION_OPTIONS[-1] else 1
-                        elif file_type == "mujs": # and mujs_version:
-                            query_filter["b15_versions"] = 1 # -1 if mujs_version == MUJS_VERSION_OPTIONS[-1] else 1
-                        # elif general_version:
-                        #     if general_version == VERSION_OPTIONS[0]:
-                        #         query_filter["b15_versions"] = 0
-                        #     elif general_version == VERSION_OPTIONS[1]:
-                        #         query_filter["b15_versions"] = 1
-                        #     elif general_version == VERSION_OPTIONS[2]:
-                        #         query_filter["b15_versions"] = -1
-
-                        if filter_tag == FILTER_TAG_OPTIONS[1]:
-                            query_filter["tag"] = "fc"
-                        elif filter_tag == FILTER_TAG_OPTIONS[2]:
-                            query_filter["tag"] = "ap"
-
-                        if keep_floor == KEEP_FLOOR_OPTIONS[1]:
-                            query_filter["keep_floor"] = True  # 保留平替地板谱面
-
-                        print(f"DEBUG: processed parameters - file_type: {file_type}, query_type: {query_type}, query_filter: {query_filter}")
-                        handle_new_data(
-                            username,
-                            source=file_type,
-                            params={
-                                "type": "maimai",
-                                "query": query_type,
-                                "data_input": data_input,
-                                "filter": query_filter
-                            })
-                    else:
-                        st.warning("输入框内容为空。")
-            else:
-                st.warning(f"暂未支持从国际服/日服数据导入中二节奏数据，如有需要请在左侧导航栏使用自定义分表功能手动配置。")
-        # with st.expander("💡 数据在神秘的舞萌服务器里？加入交流群，说不定就能实装呢？"):
-        #     st.write("加入QQ群：[994702414](https://qm.qq.com/q/ogt02jHEjK)")
+        with st.expander("🌏 导入国际服／日服成绩文件"):
+            if G_type == "maimai" and st.button("数据获取指南", key="read_other_data_import_guide"):
+                other_data_import_guide()
+            render_file_import(G_type, username, handle_new_data)
     # --- Navigation ---
     st.divider()
     if st.session_state.get('data_updated_step1', False) and st.session_state.get('archive_name'):
