@@ -1,6 +1,8 @@
 import streamlit as st
 from utils.app_version import APP_VERSION
 from utils.metadata_release import resolve_metadata_file
+from utils.regional_catalog import REGIONS, CatalogError, check_due, load_catalog, sync_catalog
+from requests import RequestException
 from utils.PageUtils import change_theme, get_game_type_text, update_music_metadata, DEFAULT_STYLE_CONFIG_FILE_PATH, get_db_manager, clear_all_user_data
 from utils.DataUtils import load_metadata
 from db_utils.DataMigration import old_data_migration
@@ -332,6 +334,26 @@ with st.container(border=True):
 
 # 乐曲元数据更新
 st.divider()
+st.markdown("#### 🌐 三服定数与曲绘")
+with st.container(border=True):
+    manual = st.button("检查三服曲库更新", key="refresh_regional_catalog")
+    if manual or (check_due() and not st.session_state.get("checked_regional_catalog")):
+        st.session_state.checked_regional_catalog = True
+        try:
+            with st.spinner("正在检查服务器每周发布的三服曲库…"):
+                sync_catalog()
+            st.session_state.pop("regional_catalog_warning", None)
+        except (OSError, ValueError, TypeError, KeyError, RequestException) as exc:
+            st.session_state.regional_catalog_warning = f"三服曲库检查未完成：{exc}"
+    if warning := st.session_state.get("regional_catalog_warning"):
+        st.warning(warning)
+    try:
+        regional = load_catalog(G_type)
+        st.write(" · ".join(f"{name} {regional.versions[region]}" for region, name in REGIONS.items()))
+        st.caption(f"当前使用 {regional.revision}。可在查分时选择定数区服。")
+    except CatalogError as exc:
+        st.info(str(exc))
+
 st.markdown("#### 📚 更新乐曲元数据")
 with st.container(border=True):
     try:

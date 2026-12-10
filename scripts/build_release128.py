@@ -12,6 +12,7 @@ from utils.app_version import APP_VERSION
 from utils.themes import DEFAULT_STYLES
 from utils.metadata_release import validate_charts
 from utils.video_metadata import validate_desktop_manifest
+from utils.regional_catalog import bundle_files
 
 
 def write_archive(target, entries):
@@ -62,6 +63,7 @@ def main():
         application[f'music_metadata/{filename}']=source
         if game == 'maimai':
             chart_identities = validate_charts(payload)
+    application.update(bundle_files(ROOT))
     manifest = validate_desktop_manifest(json.loads((ROOT/'video_metadata/asset-manifest.json').read_text(encoding='utf-8')))
     if any((a['song_title'],a['artist'],a['chart_type'],a['difficulty']) not in chart_identities for a in manifest['assets']):
         raise ValueError('Bundled video manifest does not match the bundled maimai charts')

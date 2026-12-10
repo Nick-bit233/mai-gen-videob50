@@ -16,6 +16,9 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 `v1.3.0` 候选版本
 
+- 查分时可选国服、日服或国际服定数。导入预览显示曲库版本、定数来源和无法参与排名的谱面。存档保留导入时的定数，可在编辑页手动修改并恢复。
+- mbvgen 每周更新三服曲库。首页可检查更新，分发包内置完整快照。曲绘优先使用自定义图片和本地缓存，再尝试阿里云 OSS 镜像及原始来源。
+- CHUNITHM MATE 使用独立成绩面板、定数字样与十档 Rating 配色。升级后请重新生成中二成绩图片。
 - CPU 完整导出缓存成绩图与评论图层，减少逐帧合成开销（#129）。
 - Windows NVIDIA 新增可选的实验性完整导出（#130）。支持的 maimai 存档可用 NVDEC、CUDA 和 NVENC 直接生成视频。驱动或素材不兼容时会显示原因，自动改用较慢的 CPU 导出。
 
@@ -197,9 +200,7 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 - 所有曲目的成绩图片生成时都没有曲绘：
 
-    尝试访问[该链接](https://otoge-db.net/maimai/jacket/866ca42598db8c01.png)，如果不能加载到一个FFT曲绘说明网络无法链接到otoge-db。该数据库服务器不在境内，但通常不需要科学上网访问。
-
-    请检查杀毒软件/防火墙/路由器设置等任何可能拦截网站访问行为的因素。
+    在首页检查三服曲库更新后重新生成成绩图片。程序自动尝试已发布的 OSS 镜像和备用来源。首页配置的代理也用于在线曲绘请求。所有来源都失败时会列出使用默认封面的曲目；可在自定义分表编辑页为这些曲目上传本地曲绘。
 
 ### 视频抓取相关
 
@@ -373,6 +374,8 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 - [落雪查分器](https://maimai.lxns.net/) 提供中二节奏数据接口
 
 - [Dxrating](https://github.com/gekichumai/dxrating) 在线网页查分工具
+
+- 舞萌日服及国际服定数来自 [DXRating](https://dxrating.net/developers)。中二国际服曲库来自 [ChuniMaru](https://chunimaru.fuwamofu.net/api)，日服数据参考 [CHUNITHM 官方曲目](https://chunithm.sega.jp/music/) 和 [ChuniSupport](https://docs.chunisupport.net/api/compat-reiwa/)。各平台的封面与游戏素材权利归原权利人所有。
 
 - [otoge DB](https://github.com/zvuc/otoge-db) Online DB viewer for songs in Ongeki, Chunithm, maimai
 
