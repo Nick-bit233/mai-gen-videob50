@@ -21,6 +21,7 @@ from utils.video_frames import VideoFrameReader
 from utils.style_config import resolve_bgm
 from utils.theme_artifacts import clip_recipe, clip_is_current, record_clip_recipe, validate_image_style, record_clip_order, ordered_clip_files
 from utils.diagnostics import current_report, execute, capture_exception
+from utils.process_errors import user_error
 
 
 # ============================================================================
@@ -309,9 +310,10 @@ class FFmpegWriter:
             code = self.process.wait(timeout=60)
             self._diagnostic_attempt.finish(code, pipe_error)
             if code or pipe_error:
-                from utils.diagnostics import _tail
-                error = _tail(self._diagnostic_attempt.report.directory / self._diagnostic_attempt.item['stderr'], 4000)
-                raise RuntimeError(f"视频编码失败（{code}）: {error or pipe_error}")
+                raise self._diagnostic_attempt.failure(pipe_error)
+        except subprocess.TimeoutExpired as exc:
+            self._diagnostic_attempt.finish(self.process.poll(), exc)
+            raise self._diagnostic_attempt.failure(exc) from exc
         except Exception as exc:
             self._diagnostic_attempt.finish(self.process.poll(), exc)
             raise
@@ -732,7 +734,7 @@ def render_segment_accel(
     except Exception as e:
         print(f"[AccelRenderer] Error: {traceback.format_exc()}")
         capture_exception(e, 'GPU曲目片段')
-        return {"status": "error", "info": f"GPU渲染失败: {str(e)}"}
+        return {"status": "error", "info": f"GPU渲染失败。{user_error(e)}"}
     finally:
         _cleanup_render(writer, (video_reader, bg_video_reader), temporary_output)
 
@@ -882,7 +884,7 @@ def render_info_segment_accel(
     except Exception as e:
         print(f"[AccelRenderer] Error: {traceback.format_exc()}")
         capture_exception(e, 'GPU信息片段')
-        return {"status": "error", "info": f"渲染失败: {str(e)}"}
+        return {"status": "error", "info": f"渲染失败。{user_error(e)}"}
     finally:
         _cleanup_render(writer, (bg_reader,), temporary_output)
 

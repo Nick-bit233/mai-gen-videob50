@@ -35,9 +35,7 @@ def install_moviepy_diagnostics():
                         if process:
                             self._attempt.finish(process.returncode)
                             if process.returncode:
-                                from utils.diagnostics import _tail
-                                error = _tail(self._attempt.report.directory / self._attempt.item['stderr'])
-                                raise RuntimeError(f'{label} 编码失败 ({process.returncode}): {error}')
+                                raise self._attempt.failure()
                     except Exception as exc:
                         if hasattr(self, '_attempt'):
                             self._attempt.finish(process.poll() if process else None, exc)

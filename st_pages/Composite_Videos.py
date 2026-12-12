@@ -1,6 +1,6 @@
 from utils.theme_artifacts import validate_image_style
 import streamlit as st
-import traceback
+from utils.process_errors import user_error
 import os
 import platform
 
@@ -16,7 +16,7 @@ from utils.diagnostics import begin_report, capture_exception
 def show_render_error(exc, message):
     report = capture_exception(exc, '视频生成')
     st.session_state['last_diagnostic_report'] = report.report_id
-    st.error(f"{message}: {exc}")
+    st.error(f"{message}。{user_error(exc)}")
     st.info(f"诊断编号：{report.report_id}。可在“错误报告与硬件检查”下载或手动提交完整日志。")
 
 G_config = read_global_config()
@@ -186,9 +186,7 @@ try:
                                                                 archive_name=archive_name
                                                             )
 except Exception as e:
-    st.error(f"读取存档配置失败: {e}")
-    with st.expander("错误详情"):
-        st.error(traceback.format_exc())
+    show_render_error(e, '读取存档配置失败')
     st.stop()
 
 if not main_configs:
@@ -243,8 +241,8 @@ if st.button("开始生成视频", use_container_width=True, type="primary"):
     try:
         from utils.AccelRenderer import check_ffmpeg_version
         check_ffmpeg_version()
-    except RuntimeError as e:
-        st.error(f"❌ FFmpeg 版本检查失败: {e}")
+    except Exception as e:
+        show_render_error(e, 'FFmpeg 版本检查失败')
         st.stop()
 
     placeholder = st.empty()
@@ -335,8 +333,8 @@ with st.expander("展开其他视频生成方案"):
             try:
                 from utils.AccelRenderer import check_ffmpeg_version
                 check_ffmpeg_version()
-            except RuntimeError as e:
-                st.error(f"❌ FFmpeg 版本检查失败: {e}")
+            except Exception as e:
+                show_render_error(e, 'FFmpeg 版本检查失败')
                 st.stop()
             if gpu_accel and st.session_state.taichi_accel_installed:
                 # GPU 低内存模式：未烘焙片段 + transition island xfade/concat
@@ -371,26 +369,29 @@ with st.expander("展开其他视频生成方案"):
                     show_render_error(e, 'GPU低内存模式生成失败')
             else:
                 # CPU快速模式：原有逻辑
-                with st.spinner("正在生成所有视频片段……"):
-                    render_all_video_clips(
-                        game_type=G_type,
-                        style_config=style_config,
-                        main_configs=main_configs,
-                        video_output_path=video_output_path, 
-                        video_res=video_res, 
-                        video_bitrate=v_bitrate_kbps,
-                        video_fps=v_fps,
-                        intro_configs=intro_configs,
-                        ending_configs=ending_configs,
-                        auto_add_transition=trans_enable, 
-                        trans_time=trans_time,
-                        use_gpu_accel=False,
-                        force_render=force_render_clip
-                    )
-                    st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
-                with st.spinner("正在拼接视频……"):
-                    combine_full_video_direct(video_output_path, video_fps=v_fps)
-                st.success("所有任务已退出，请从上方按钮打开文件夹查看视频生成结果")
+                try:
+                    with st.spinner("正在生成所有视频片段……"):
+                        render_all_video_clips(
+                            game_type=G_type,
+                            style_config=style_config,
+                            main_configs=main_configs,
+                            video_output_path=video_output_path,
+                            video_res=video_res,
+                            video_bitrate=v_bitrate_kbps,
+                            video_fps=v_fps,
+                            intro_configs=intro_configs,
+                            ending_configs=ending_configs,
+                            auto_add_transition=trans_enable,
+                            trans_time=trans_time,
+                            use_gpu_accel=False,
+                            force_render=force_render_clip
+                        )
+                        st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
+                    with st.spinner("正在拼接视频……"):
+                        combine_full_video_direct(video_output_path, video_fps=v_fps)
+                    st.success("视频拼接完成，请打开输出文件夹查看结果。")
+                except Exception as exc:
+                    show_render_error(exc, "CPU 片段拼接失败")
 
     with st.container(border=True):
         st.write("【更多过渡效果】使用ffmpeg concat生成视频，允许自定义片段过渡效果")
@@ -412,23 +413,26 @@ with st.expander("展开其他视频生成方案"):
             if st.button("使用ffmpeg concat生成视频"):
                 save_video_render_config()
                 video_res = (v_res_width, v_res_height)
-                with st.spinner("正在生成所有视频片段……"):
-                    render_all_video_clips(
-                        game_type=G_type,
-                        style_config=style_config,
-                        main_configs=main_configs,
-                        video_output_path=video_output_path, 
-                        video_res=video_res, 
-                        video_bitrate=v_bitrate_kbps,
-                        video_fps=v_fps,
-                        intro_configs=intro_configs,
-                        ending_configs=ending_configs,
-                        auto_add_transition=trans_enable,
-                        trans_time=trans_time,
-                        force_render=force_render_clip
-                    )
-                    st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
-                with st.spinner("正在拼接视频……"):
-                    combine_full_video_ffmpeg_concat_gl(video_output_path, trans_name, trans_time)
-                    st.info("已启动视频拼接任务，请在控制台窗口查看进度……")
-                st.success("所有任务已退出，请从上方按钮打开文件夹查看视频生成结果")
+                try:
+                    with st.spinner("正在生成所有视频片段……"):
+                        render_all_video_clips(
+                            game_type=G_type,
+                            style_config=style_config,
+                            main_configs=main_configs,
+                            video_output_path=video_output_path,
+                            video_res=video_res,
+                            video_bitrate=v_bitrate_kbps,
+                            video_fps=v_fps,
+                            intro_configs=intro_configs,
+                            ending_configs=ending_configs,
+                            auto_add_transition=trans_enable,
+                            trans_time=trans_time,
+                            force_render=force_render_clip
+                        )
+                        st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
+                    with st.spinner("正在拼接视频……"):
+                        combine_full_video_ffmpeg_concat_gl(video_output_path, trans_name, trans_time)
+                        st.info("已启动视频拼接任务，请在控制台窗口查看进度……")
+                    st.success("视频拼接完成，请打开输出文件夹查看结果。")
+                except Exception as exc:
+                    show_render_error(exc, "视频转场拼接失败")

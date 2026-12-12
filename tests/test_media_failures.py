@@ -1,0 +1,184 @@
+"""Run offline with the release interpreter and FFmpeg on PATH."""
+import asyncio
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import httpx
+
+from utils import bili_media
+from utils.diagnostics import current_report, diagnostic_scope, execute, package_report
+from utils.process_errors import ProcessFailure, process_failure, user_error
+from utils.video_download import download_one_video
+
+
+class MediaTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / 'asset.m4s'
+        scope = diagnostic_scope('下载测试', root=self.root / 'reports')
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
+        self.report = current_report()
+        self.calls = []
+
+    def fetch(self, handler, **options):
+        original = httpx.AsyncClient
+
+        def client(**kwargs):
+            return original(transport=httpx.MockTransport(handler), **kwargs)
+
+        with patch.object(httpx, 'AsyncClient', client), patch.object(bili_media, 'CHUNK_SIZE', 8):
+            asyncio.run(bili_media.download_url_from_bili(
+                'https://example.invalid/video?signature=PRIVATE', str(self.out), '视频流', **options))
+
+    def test_closed_range_and_redirect(self):
+        data = b'0000ftyp' + bytes(range(30))
+
+        def handler(req):
+            if req.url.path == '/video':
+                return httpx.Response(302, headers={'location': '/media'})
+            a, b = map(int, req.headers['range'][6:].split('-'))
+            self.calls.append((a, b))
+            return httpx.Response(206, headers={'content-range': f'bytes {a}-{b}/{len(data)}'},
+                                  content=data[a:b+1])
+
+        self.fetch(handler)
+        self.assertEqual(self.out.read_bytes(), data)
+        self.assertEqual(self.calls[0], (0, 0))
+        self.assertEqual(self.calls[-1][1], len(data)-1)
+        event = self.report.manifest['events'][-1]['value']
+        self.assertEqual(event['redirects'], len(self.calls))
+        self.assertNotIn('PRIVATE', str(event))
+
+    def test_range_unsupported_once(self):
+        def handler(req):
+            self.calls.append(req.headers.get('range'))
+            if self.calls[-1]:
+                return httpx.Response(416)
+            return httpx.Response(200, content=b'0000ftypcomplete')
+
+        self.fetch(handler)
+        self.assertEqual(self.calls, ['bytes=0-0', None])
+        self.assertEqual(self.out.read_bytes(), b'0000ftypcomplete')
+
+    def test_refusal_switches_to_another_node_and_retries_one_transient_error(self):
+        def handler(req):
+            self.calls.append(req.url.host)
+            if req.url.host == 'example.invalid':
+                return httpx.Response(403)
+            if len(self.calls) == 2:
+                return httpx.Response(503)
+            return httpx.Response(200, content=b'0000ftypcomplete')
+
+        with patch.object(asyncio, 'sleep') as backoff:
+            self.fetch(handler, backups=['https://backup.invalid/a'])
+        self.assertEqual(self.calls, ['example.invalid', 'backup.invalid', 'backup.invalid'])
+        backoff.assert_awaited_once()
+
+    def test_invalid_body_and_wrong_ranges(self):
+        for status, headers, body in (
+            (200, {}, b''),
+            (200, {}, b'<html>denied</html>'),
+            (200, {'content-type': 'text/html'}, b'0000ftypfake'),
+            (206, {}, b'0'),
+            (206, {'content-range': 'bytes 1-1/100'}, b'0'),
+            (206, {'content-range': 'bytes 0-0/100'}, b'12'),
+        ):
+            with self.subTest(status=status, headers=headers, body=body):
+                with self.assertRaises(bili_media.MediaError):
+                    self.fetch(lambda _: httpx.Response(status, headers=headers, content=body))
+
+    def test_rate_limit_never_retried(self):
+        def handler(req):
+            self.calls.append(req)
+            return httpx.Response(429)
+
+        with self.assertRaisesRegex(bili_media.MediaError, '429'):
+            self.fetch(handler, backups=['https://backup.invalid/v'])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_partial_track_not_hidden_by_container_duration(self):
+        content = {'format': {'duration': '6'}, 'streams': [
+            {'codec_type': 'video', 'codec_name': 'h264', 'duration': '2'},
+            {'codec_type': 'audio', 'codec_name': 'aac', 'duration': '6'}]}
+        with patch('utils.AccelRenderer.get_ffmpeg_binary', return_value='ffprobe'), \
+                patch.object(bili_media, 'execute', return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(content))):
+            with self.assertRaisesRegex(bili_media.MediaError, '视频轨时长'):
+                bili_media.probe_tracks('part', {'video'}, 6)
+            with self.assertRaisesRegex(bili_media.MediaError, '相差'):
+                bili_media.probe_tracks('out', {'video', 'audio'})
+
+    def test_diagnostics_keep_command_and_cause_out_of_ui(self):
+        cmd = [sys.executable, '-c', 'import sys;sys.stderr.write("No space left on device");sys.exit(7)']
+        with self.assertRaisesRegex(ProcessFailure, '空间不足') as caught:
+            execute(cmd, '音频封装')
+        self.assertNotIn('sys.stderr', user_error(caught.exception))
+        attempt = self.report.manifest['attempts'][0]
+        self.assertEqual(attempt['returncode'], 7)
+        self.assertIn('空间不足', attempt['reason'])
+        self.assertNotIn('sys.stderr', attempt['reason'])
+        self.assertEqual(attempt['command'], cmd)
+        self.assertIn('No space left', (self.report.directory / attempt['stderr']).read_text())
+
+    def test_windows_status_and_wrapped_error(self):
+        for code, marker in [(3199971767, '媒体'), (-1094995529, '媒体'),
+                             (0xc0000005, '访问冲突'), (0xc000013a, '中断'), (41, '退出码 41')]:
+            self.assertIn(marker, str(process_failure('测试', code)))
+        exc = subprocess.CalledProcessError(1, ['ffmpeg', '-i', 'PRIVATE'], stderr=b'Invalid data found')
+        wrapped = RuntimeError('outer')
+        wrapped.__cause__ = exc
+        self.assertIn('输入媒体', user_error(wrapped))
+        self.assertNotIn('PRIVATE', user_error(wrapped))
+        self.assertIn('超时', user_error(subprocess.TimeoutExpired(['ffmpeg', 'PRIVATE'], 3)))
+        self.assertNotIn('PRIVATE', user_error(RuntimeError(str(exc))))
+
+    def test_second_input_is_identified_without_echoing_the_command(self):
+        error = process_failure("音视频合并", 3199971767,
+                                "[in#1 @ 0x123] Error opening input: Invalid data found when processing input")
+        self.assertIn("第 2 个输入文件无法解析", user_error(error))
+        self.assertNotIn("0x123", user_error(error))
+
+    def test_bad_cache_failure_keeps_original_and_reports_source(self):
+        target = self.root / 'maimai-4-3-1.mp4'
+        target.write_bytes(b'prior')
+
+        class Downloader:
+            @staticmethod
+            def valid_cache(_):
+                return False
+
+            @staticmethod
+            def download_video(video_id, name, output, **kwargs):
+                Path(output, name + '.mp4').write_bytes(b'partial')
+                raise subprocess.CalledProcessError(3199971767, [
+                    'ffmpeg', '-i', 'https://media.invalid/file?upsig=PRIVATE'])
+
+        song = dict(chart_id=4, chart_type=1, level_index=3, song_name='测试曲',
+                    game_type='maimai', video_info_match={'id': 'BV1BJn1zfE26', 'p_index': 2})
+        info = download_one_video(Downloader(), None, song, str(self.root))
+        self.assertEqual(info['status'], 'error')
+        self.assertIn('媒体', info['info'])
+        self.assertNotIn('Command', info['info'])
+        self.assertNotIn('PRIVATE', info['info'])
+        self.assertEqual(target.read_bytes(), b'prior')
+        self.assertFalse(list(self.root.glob('download-*')))
+        with zipfile.ZipFile(io.BytesIO(package_report(self.report.directory))) as z:
+            self.assertNotIn(b'PRIVATE', b''.join(z.read(name) for name in z.namelist()))
+            events = json.loads(z.read('report.json'))['events']
+        detail = next(e['value'] for e in events if e['name'] == 'download_failed')
+        self.assertEqual(detail['page_index'], 2)
+        self.assertEqual(detail['source'], 'BV1BJn1zfE26')
+
+
+if __name__ == '__main__':
+    unittest.main()

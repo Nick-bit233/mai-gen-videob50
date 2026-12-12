@@ -12,6 +12,7 @@ import tempfile
 from time import perf_counter
 
 from PIL import Image, ImageEnhance
+from utils.diagnostics import current_report, execute
 from utils.PathUtils import resolve_game_video
 from utils.TextRenderer import LayoutConfig, TextRenderer, TextStyle
 from utils.style_config import resolve_bgm
@@ -53,8 +54,9 @@ def wide_video_center(video, midpoint, height, title):
 
 
 def probe(tool, path):
-    return json.loads(subprocess.check_output(
-        [tool, "-v", "error", "-show_streams", "-of", "json", path]))["streams"]
+    result = execute([tool, "-v", "error", "-show_streams", "-of", "json", path],
+                     "CUDA 导出检查媒体", timeout=30)
+    return json.loads(result.stdout)["streams"]
 
 
 def prepare(job, assets, folder, size, fps, ffprobe):
@@ -180,11 +182,11 @@ def mux_audio(ffmpeg, scenes, fps, fade, folder):
             args += [*flags, "-i", scene.audio]
             key = (scene.audio, scene.start, scene.frames, scene.info)
             if key not in levels:
-                scan = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-nostats", *flags, "-i", scene.audio,
-                                       "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"],
-                                      capture_output=True, check=True)
-                mean = re.search(rb"mean_volume:\s+(-?[\d.]+) dB", scan.stderr)
-                peak = re.search(rb"max_volume:\s+(-?[\d.]+) dB", scan.stderr)
+                scan = execute([ffmpeg, "-nostdin", "-hide_banner", "-nostats", *flags, "-i", scene.audio,
+                                "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"],
+                               "CUDA 导出测量音量")
+                mean = re.search(r"mean_volume:\s+(-?[\d.]+) dB", scan.stderr)
+                peak = re.search(r"max_volume:\s+(-?[\d.]+) dB", scan.stderr)
                 has_signal |= bool(peak and float(peak[1]) > -90)
                 levels[key] = max(-20., min(9.5, -20.-float(mean[1]))) if mean else 0.
             gain = levels[key] if abs(levels[key]) > .5 else 0.
@@ -203,9 +205,9 @@ def mux_audio(ffmpeg, scenes, fps, fade, folder):
     normalize = "loudnorm=I=-20:TP=-1.5:LRA=11," if has_signal and end >= 3*fps else ""
     graph.append(f"[{tail}]{normalize}aresample=48000[audio]")
     (folder / "audio.txt").write_text(";".join(graph), encoding="ascii")
-    subprocess.run([*args, "-filter_complex_script", "audio.txt", "-map", "0:v:0", "-map", "[audio]",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "muxed.mp4"],
-                   cwd=folder, check=True)
+    execute([*args, "-filter_complex_script", "audio.txt", "-map", "0:v:0", "-map", "[audio]",
+             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "muxed.mp4"],
+            "CUDA 导出混音与封装", cwd=folder)
 
 
 def render(job, assets, output, size, fps, fade_seconds, bitrate, ffmpeg, ffprobe, *,
@@ -239,10 +241,7 @@ def render(job, assets, output, size, fps, fade_seconds, bitrate, ffmpeg, ffprob
         (folder / "probe.rgba").write_bytes(bytes((0, 0, 0, 255)) * (width*height))
         (folder / "probe.txt").write_text(f'{width} {height} {fps} 0 {bps} {preset} 1\n'
                                           f'1 0 0 0 0 {width} {height} 1 "" "probe.rgba"\n', encoding="ascii")
-        check = subprocess.run([renderer, "probe.txt", "probe.mp4"], cwd=folder, capture_output=True, timeout=30)
-        if check.returncode:
-            detail = check.stderr.decode("utf-8", errors="replace").strip()[-500:]
-            raise Unsupported(f"NVIDIA 驱动、CUDA 内核或 NVENC 自检失败（{detail or check.returncode}）")
+        execute([renderer, "probe.txt", "probe.mp4"], "CUDA 和 NVENC 自检", cwd=folder, timeout=30)
         report(0, 0, 1, "准备静态图层")
         scenes = prepare(job, Path(assets), folder, size, fps, ffprobe)
         if not scenes:
@@ -260,16 +259,20 @@ def render(job, assets, output, size, fps, fade_seconds, bitrate, ffmpeg, ffprob
         # ASCII relative arguments also work when the user's output directory contains Unicode.
         command = [renderer, "plan.txt", "video.mp4"]
         report(1, 0, frames, "CUDA 视频合成")
-        with (folder / "native.log").open("w+b") as log:
-            with subprocess.Popen(command, cwd=folder, stdout=subprocess.PIPE, stderr=log) as child:
+        attempt = current_report().attempt(command, "CUDA 视频合成")
+        try:
+            with subprocess.Popen(command, cwd=folder, stdout=subprocess.PIPE, stderr=attempt.stderr) as child:
                 for line in child.stdout:
                     if line.startswith(b"progress "):
                         _, current, total = line.split()
                         report(1, int(current), int(total), "CUDA 视频合成")
-                if child.wait():
-                    log.seek(0)
-                    raise RuntimeError(log.read().decode("utf-8", errors="replace")[-1500:] or
-                                       f"CUDA 合成器退出码 {child.returncode:#x}")
+                code = child.wait()
+        except Exception as exc:
+            attempt.finish(error=exc)
+            raise
+        attempt.finish(code)
+        if code:
+            raise attempt.failure()
         rendered = perf_counter()
         report(2, 0, 1, "音频处理与封装")
         mux_audio(ffmpeg, scenes, fps, fade, folder)

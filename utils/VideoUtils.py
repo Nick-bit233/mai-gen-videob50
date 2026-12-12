@@ -14,6 +14,7 @@ from utils.VisionUtils import find_circle_center, draw_center_marker
 from utils.PageUtils import remove_invalid_chars
 from utils.TextRenderer import TextRenderer, TextStyle, LayoutConfig
 from utils.AccelRenderer import get_ffmpeg_binary
+from utils.process_errors import user_error
 from utils.CpuCompositor import cache_game_scene, cache_info_scene, opaque_export
 from typing import Union, Tuple
 from utils.style_config import resolve_bgm
@@ -962,10 +963,11 @@ def render_one_video_clip(
         clip.close()
         return {"status": "success", "info": f"合成视频片段{video_file_name}成功"}
     except Exception as e:
-        print(f"Error: 合成视频片段{video_file_name}时发生异常: {traceback.print_exc()}")
-        return {"status": "error", "info": f"合成视频片段{video_file_name}时发生异常: {traceback.print_exc()}"}
-   
-    
+        from utils.diagnostics import capture_exception
+        capture_exception(e, '合成视频片段')
+        return {"status": "error", "info": f"合成视频片段 {video_file_name} 失败。{user_error(e)}"}
+
+
 def render_complete_full_video(
         username: str,
         game_type: str,
@@ -1026,7 +1028,9 @@ def render_complete_full_video(
                         get_ffmpeg_binary("ffmpeg"), get_ffmpeg_binary("ffprobe"),
                         progress=progress_callback, preset=nvenc_preset)
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-                    notify_fallback(f"实验性 NVIDIA 导出未完成：{exc}。正在改用常规 CPU 导出，预计耗时更长。")
+                    from utils.diagnostics import capture_exception
+                    capture_exception(exc, 'NVIDIA 导出回退')
+                    notify_fallback(f"实验性 NVIDIA 导出未完成：{user_error(exc)} 正在改用常规 CPU 导出，预计耗时更长。")
                     use_gpu_accel = False
                 else:
                     info = (f"NVIDIA 零拷贝导出完成（{nvenc_preset.upper()}），{stats['frames']} 帧，"
@@ -1166,7 +1170,7 @@ def render_complete_full_video(
         from utils.diagnostics import capture_exception
         capture_exception(e, 'CPU完整视频')
         print(f"Error: 合成完整视频时发生异常: {traceback.format_exc()}")
-        return {"status": "error", "info": f"合成完整视频时发生异常: {traceback.format_exc()}"}
+        return {"status": "error", "info": user_error(e)}
     finally:
         resources.close()
         if os.path.exists(temporary_output):
@@ -1261,7 +1265,7 @@ def _get_video_duration(filepath: str) -> float:
         '-of', 'default=noprint_wrappers=1:nokey=1',
         filepath
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = _run_subprocess_checked(cmd, "读取视频时长")
     try:
         return float(result.stdout.strip())
     except ValueError:
@@ -1630,7 +1634,7 @@ def _combine_with_xfade(video_clip_path: str, sorted_files: list,
     cmd += ['-c:a', 'aac', '-b:a', '192k']
     cmd += [output_path]
 
-    subprocess.run(cmd, check=True)
+    _run_subprocess_checked(cmd, "FFmpeg 转场拼接")
     print("视频拼接完成（含转场效果）")
     return output_path
 
@@ -1677,6 +1681,7 @@ def combine_full_video_ffmpeg_concat_gl(video_clip_path, trans_name="fade", tran
     ]
     print(f"执行命令: {' '.join(cmd)}")
 
-    subprocess.run(cmd, check=True, cwd=project_root)
+    from utils.diagnostics import execute
+    execute(cmd, "Node 视频拼接", cwd=project_root)
 
     return output_path

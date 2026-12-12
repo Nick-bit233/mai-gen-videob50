@@ -6,6 +6,7 @@ import shutil
 import streamlit as st
 
 from utils.app_version import APP_VERSION
+from utils.process_errors import user_error
 from utils.diagnostics import reports_root, package_report, upload_report, begin_report, capture_exception, execute, ReportUploadConflict
 
 st.title("错误报告与上传")
@@ -28,7 +29,7 @@ if st.button("检查硬件编码"):
         st.info(f"检查结果：{name} ({codec})。")
     except Exception as exc:
         capture_exception(exc, "硬件编码检查")
-        st.error(str(exc))
+        st.error(user_error(exc))
     st.session_state['last_diagnostic_report'] = report.report_id
     reports = sorted((p for p in root.glob("*") if (p / "report.json").is_file()), reverse=True)
 
@@ -57,7 +58,7 @@ else:
     manifest = json.loads((chosen / "report.json").read_text(encoding="utf-8"))
     st.write(f"报告编号：{chosen.name}")
     st.write(f"阶段：{manifest['stage']}，编码/命令尝试：{len(manifest['attempts'])}")
-    st.dataframe([{k: a.get(k) for k in ('stage', 'status', 'returncode', 'category', 'duration_seconds')} for a in manifest['attempts']])
+    st.dataframe([{k: a.get(k) for k in ('stage', 'status', 'reason', 'returncode', 'returncode_hex', 'category', 'duration_seconds')} for a in manifest['attempts']])
     package = package_report(chosen)
     st.download_button("下载诊断包", package, file_name=f"{chosen.name}.zip", mime="application/zip")
     with st.expander("提交内容预览"):
@@ -99,6 +100,6 @@ else:
         except ReportUploadConflict as exc:
             st.warning(str(exc))
         except Exception as exc:
-            st.error(str(exc))
+            st.error(user_error(exc))
     if result := st.session_state.get(submitted_key):
         st.success(f"报告已提交：{result['report_id']}；请求编号：{result['request_id']}")
