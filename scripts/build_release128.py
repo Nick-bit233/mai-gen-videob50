@@ -9,6 +9,7 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from utils.app_version import APP_VERSION
+from utils.chunithm_logos import LOGO_DIR, LOGOS
 from utils.themes import DEFAULT_STYLES
 from utils.metadata_release import validate_charts
 from utils.video_metadata import validate_desktop_manifest
@@ -83,6 +84,10 @@ def main():
                  'native/cuda/licenses/FFmpeg-LGPL-2.1.txt', 'native/cuda/licenses/nv-codec-headers.txt'):
         if name not in application:
             raise ValueError(f'Required application resource is not included: {name}')
+    for filename in LOGOS.values():
+        name = (LOGO_DIR / filename).as_posix()
+        if name not in application:
+            raise ValueError(f'Missing CHUNITHM version logo: {name}')
     for level in range(5):
         name = f'static/assets/images/Chunithm/Frames/{level}.png'
         if name not in application:

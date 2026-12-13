@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from utils.chunithm_logos import LOGO_DIR, LOGOS, STYLE_KEYS
 from utils.style_config import constant_mode, resolve_bgm, write_json_atomic
 
 
@@ -21,8 +22,9 @@ def image_recipe(game, style):
     keys = ["score_image_base", "ui_font", "score_image_assets_path"]
     recipe = {"layout_version": 2, "game": game, "mode": None}
     if game == "chunithm":
-        keys += ["constant_header_compare", "constant_header_single", "constant_logo_cn", "constant_logo_latest", "rating_number_assets"]
-        recipe["layout_version"] = 3
+        keys += ["constant_header_compare", "constant_header_single", *STYLE_KEYS.values(), "rating_number_assets"]
+        recipe["layout_version"] = 4
+        recipe["version_logos"] = {key: file_reference(LOGO_DIR / name) for key, name in LOGOS.items()}
         recipe["mode"] = constant_mode(style)
         options = style.get("options", {})
         recipe["offsets"] = {key: list(options.get(key, (0, 0))) for key in

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from utils.chunithm_logos import DEFAULT_LOGOS, is_builtin_logo
 from utils.themes import DEFAULT_STYLES
 
 STYLE_CONFIG_PATH = "./static/video_style_config.json"
@@ -49,6 +50,9 @@ def normalize_style(style, game_type):
     result["type"] = game_type
     if game_type == "chunithm":
         constant_mode(result)
+        for key, logo in DEFAULT_LOGOS.items():
+            if is_builtin_logo(old_paths.get(key)):
+                result["asset_paths"][key] = logo
         legacy_audio = Path("static/assets/audios/intro_chunithm_verse.mp3").resolve()
         for audio_key in ("intro_bgm", "ending_bgm"):
             audio_path = Path(result["asset_paths"].get(audio_key) or "")

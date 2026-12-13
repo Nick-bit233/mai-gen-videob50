@@ -51,6 +51,7 @@ def custom_chart_record(catalog, choice, level_index, region, *, order, title, p
         for side in ("cn", "jp"):
             related = catalog.match(song_name, artist, kind, level_index, side, provider="stable", provider_id=sid)
             record[f"constant_{side}"] = related["constant"] if related else None
+            record[f"constant_{side}_version"] = catalog.versions[side]
         if perfect:
             record.update(achievement=1010000, fc_status="ajc", fs_status="fcr")
     elif perfect:

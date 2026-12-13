@@ -37,9 +37,9 @@ def display_constants(record, style):
                 "columns": [(region, str(value) if value is not None else "--", (1662, 1018))]}
     if mode != "compare":
         value = valid_constant(record.get("ds_cn" if mode == "cn" else "ds_latest"))
-        label = record.get("single_labels", {}).get(mode, mode)
+        region = "cn" if mode == "cn" else "jp"
         return {"mode": mode, "level": value,
-                "columns": [(label, str(value) if value is not None else "--", (1662, 1018))]}
+                "columns": [(region, str(value) if value is not None else "--", (1662, 1018))]}
     current, latest = record.get("ds_cur"), record.get("ds_next")
     cn, jp = valid_constant(current), valid_constant(latest)
     current_text = str(current) if cn is not None else "--"
@@ -48,7 +48,7 @@ def display_constants(record, style):
         latest_text += "↑" if jp > cn else "↓" if jp < cn else "→"
     return {"mode": mode, "level": cn if cn is not None and cn > 1 else jp,
             "columns": [(record.get("compare_left", "cn"), current_text, (1562, 1018)),
-                        (record.get("compare_right", "latest"), latest_text, (1756, 1018))]}
+                        ("jp", latest_text, (1756, 1018))]}
 
 
 def saved_constants(record):
@@ -58,10 +58,9 @@ def saved_constants(record):
     cn = value if region == "cn" else record.get("constant_cn")
     jp = value if region == "jp" else record.get("constant_jp")
     left = cn if region == "jp" else value
-    # The old logo assets identify specific game versions. New region snapshots can
-    # belong to a different release, so label those columns with their actual region.
-    labels = {"cn": "region_cn", "jp": "region_jp", "intl": "intl", "provider": "provider", "manual": "manual"}
-    region_label = labels.get(region, "saved")
+    versions = {side: record.get(f"constant_{side}_version") for side in ("cn", "jp")}
+    if record.get("constant_version"):
+        versions[region] = record["constant_version"]
     return {"ds": value, "ds_cn": cn, "ds_latest": jp, "ds_cur": left, "ds_next": jp,
-            "archive_region": region_label, "single_labels": {"cn": "region_cn", "latest": "region_jp"},
-            "compare_left": "region_cn" if region == "jp" else region_label, "compare_right": "region_jp"}
+            "logo_versions": versions,
+            "archive_region": region, "compare_left": "cn" if region == "jp" else region}

@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS records (
     manual_constant TEXT,
     constant_cn REAL,
     constant_jp REAL,
+    constant_cn_version TEXT,
+    constant_jp_version TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (archive_id) REFERENCES archives(id) ON DELETE CASCADE,

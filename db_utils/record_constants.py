@@ -10,6 +10,8 @@ CONSTANT_COLUMNS = {
     "manual_constant": "TEXT",
     "constant_cn": "REAL",
     "constant_jp": "REAL",
+    "constant_cn_version": "TEXT",
+    "constant_jp_version": "TEXT",
 }
 
 

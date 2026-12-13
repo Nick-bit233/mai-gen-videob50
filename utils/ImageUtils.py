@@ -1,5 +1,6 @@
 from utils.theme_artifacts import record_image_recipe
 from utils.chunithm_display import display_constants, valid_constant
+from utils.chunithm_logos import logo_path
 import json
 import os.path
 import traceback
@@ -696,21 +697,24 @@ class ChuniImageGenerater:
                     _temp_img.paste(header, (1448, 830), header)
                 options = self.style_config.get("options", {})
                 constant_offset = options.get("constant_text_offset", (0, 0))
-                for version, text, text_pos in constants["columns"]:
-                    region_labels = {"region_cn": "国服", "region_jp": "日服", "intl": "国际服",
-                                     "provider": "查分来源", "saved": "存档定数", "manual": "手动定数"}
-                    if version in region_labels:
-                        label = region_labels[version]
+                region_labels = {"cn": "国服", "jp": "日服", "intl": "国际服",
+                                 "provider": "查分来源", "saved": "存档定数", "manual": "手动定数"}
+                versions = record_detail.get("logo_versions", {})
+                logo_width = 188 if header_kind == "compare" else 202
+                # Keep clear of the raised arrow and digits in the MATE layout.
+                logo_top = 890 + min(0, int(constant_offset[1]) // 2)
+                for region, text, text_pos in constants["columns"]:
+                    path = logo_path(region, versions.get(region), self.asset_paths)
+                    if path and path.is_file():
+                        with Image.open(path) as logo:
+                            logo = logo.convert("RGBA")
+                            logo.thumbnail((logo_width, 106), Image.Resampling.LANCZOS)
+                            x = text_pos[0] - logo.width // 2
+                            _temp_img.paste(logo, (x, logo_top + (106 - logo.height) // 2), logo)
+                    else:
+                        label = region_labels.get(region, "存档定数")
                         _temp_img = self.TextDraw(_temp_img, label, (text_pos[0], 940),
                             font_path=self.title_font_path, font_size=38, font_color=(77, 77, 77), h_align="center")
-                    else:
-                        fallback = "logo_cn_2027.png" if version == "cn" else "logo_latest_mate.png"
-                        logo_path = self.asset_paths.get(f"constant_logo_{version}", f"{asset_root}/{fallback}")
-                        with Image.open(logo_path) as logo:
-                            logo = logo.convert("RGBA")
-                            logo.thumbnail((202, 106), Image.Resampling.LANCZOS)
-                            x = text_pos[0] - logo.width // 2
-                            _temp_img.paste(logo, (x, 890 + (106 - logo.height) // 2), logo)
                     text_pos = (text_pos[0] + int(constant_offset[0]),
                                 text_pos[1] + int(constant_offset[1]))
                     _temp_img = self.TextDraw(_temp_img, text, text_pos,

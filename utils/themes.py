@@ -1,5 +1,6 @@
 import os
 from copy import deepcopy
+from utils.chunithm_logos import DEFAULT_LOGOS
 
 THEME_COLORS = {
     "maimai": {
@@ -239,8 +240,7 @@ for game, styles in DEFAULT_STYLES.items():
                 "score_image_base": os.path.join(constant_root, "content_base.png"),
                 "constant_header_compare": os.path.join(constant_root, "header_compare.png"),
                 "constant_header_single": os.path.join(constant_root, "header_single.png"),
-                "constant_logo_cn": os.path.join(default_static_dir, "images/Chunithm/ConstantDisplay/logo_cn_2027.png"),
-                "constant_logo_latest": os.path.join(default_static_dir, "images/Chunithm/ConstantDisplay/logo_latest_mate.png"),
+                **DEFAULT_LOGOS,
             })
 
 del magical_style, mate_style, style, styles, game, suffix, asset_key, relative, constant_root

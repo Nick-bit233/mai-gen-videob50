@@ -91,6 +91,7 @@ def archive_from_scores(entries, game, username, catalog, region, *, split=True,
                     related = catalog.match(chart["song_name"], chart["artist"], "normal", chart["level_index"], side,
                                             provider="stable", provider_id=record["stable_song_id"])
                     record[f"constant_{side}"] = related["constant"] if related else None
+                    record[f"constant_{side}_version"] = catalog.versions[side]
             records.append(record)
     for i, record in enumerate(records):
         record["order_in_archive"] = len(records) - i
