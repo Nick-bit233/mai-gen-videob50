@@ -1,7 +1,10 @@
 from pytubefix import YouTube, Search
-from bilibili_api import login_v2, user, search, video, Credential, sync, HEADERS
+from bilibili_api import login_v2, user, search, video, Credential, sync
 from utils.PageUtils import download_temp_image_to_static
 from utils.AccelRenderer import get_ffmpeg_binary
+from utils.bili_media import MediaError, download_url_from_bili, probe_tracks
+from utils.diagnostics import current_report, execute
+from utils.process_errors import ProcessFailure
 from utils.bilibili_auth import can_refresh_credential, validate_login_credential
 from typing import Tuple, Optional
 from abc import ABC, abstractmethod
@@ -10,7 +13,6 @@ import yaml
 import json
 import asyncio
 import pickle
-import httpx
 import traceback
 import subprocess
 import platform
@@ -29,19 +31,14 @@ class POTokenGenerationError(RuntimeError):
 
 
 def _run_ffmpeg_merge(input_files: list[str], output_file: str, copy_codecs: bool = True):
-    cmd = [get_ffmpeg_binary('ffmpeg'), '-y']
+    cmd = [get_ffmpeg_binary('ffmpeg'), '-nostdin', '-hide_banner', '-loglevel', 'error', '-y']
     for input_file in input_files:
         cmd.extend(['-i', input_file])
     if copy_codecs:
         cmd.extend(['-vcodec', 'copy', '-acodec', 'copy'])
     cmd.append(output_file)
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    execute(cmd, '音视频合并')
 
-
-def _create_temp_media_file(output_path: str, suffix: str) -> str:
-    fd, temp_path = tempfile.mkstemp(dir=output_path, suffix=suffix)
-    os.close(fd)
-    return temp_path
 
 def custom_po_token_verifier() -> Tuple[str, str]:
 
@@ -64,30 +61,22 @@ def autogen_po_token_verifier() -> Tuple[str, str]:
     if not node_binary:
         raise POTokenGenerationError("未找到 node，可在 macOS 上执行 `brew install node` 后重试自动生成 PO Token。")
 
-    result = subprocess.run([node_binary, script_path], capture_output=True, text=True)
-    
+    # The generated token must never enter the command logs.
     try:
-        cleaned_output = result.stdout.strip()  # 尝试清理输出中的空白字符
-        output = json.loads(cleaned_output)
-        # print(f"PO Token生成结果: {output}")
-    except json.JSONDecodeError as e:
-        error_details = [f"验证PO Token生成失败 (JSON解析错误): {str(e)}",
-                         f"原始输出内容: {repr(result.stdout)}"]
-        if result.stderr:
-            error_details.append(f"外部脚本错误输出: {result.stderr}")
-        raise POTokenGenerationError("\n".join(error_details)) from e
-    
-    # 检查输出中是否含有特定键
-    if "visitorData" not in output or "poToken" not in output:
-        raise POTokenGenerationError(
-            "验证PO Token生成失败: 输出中不包含有效值\n"
-            f"原始输出内容: {repr(result.stdout)}"
-        )
-    
-    # print(f"/Auto Generated PO Token/\n"
-    #       f"visitor_data: {output['visitor_data']}, \n"
-    #       f"po_token: {output['po_token']}")
-    
+        result = subprocess.run([node_binary, script_path], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise POTokenGenerationError("Node 生成 PO Token 超时，请检查网络。") from exc
+    if result.returncode:
+        from utils.process_errors import process_failure
+        raise POTokenGenerationError(str(process_failure("Node 生成 PO Token", result.returncode, result.stderr)))
+    try:
+        output = json.loads(result.stdout)
+    except (ValueError, UnicodeError):
+        raise POTokenGenerationError("Node 未返回有效的 PO Token 数据。") from None
+
+    if not isinstance(output, dict) or not output.get("visitorData") or not output.get("poToken"):
+        raise POTokenGenerationError("Node 返回的 PO Token 数据不完整。")
+
     return output["visitorData"], output["poToken"]
 
 def remove_html_tags_and_invalid_chars(text: str) -> str:
@@ -170,57 +159,59 @@ def load_credential(credential_path):
         print(f"#####【缓存登录bilibili成功，登录账号为：{username}】")
         return credential, username
 
-async def download_url_from_bili(url: str, out: str, info: str):
-    async with httpx.AsyncClient(headers=HEADERS) as sess:
-        resp = await sess.get(url)
-        length = resp.headers.get('content-length')
-        with open(out, 'wb') as f:
-            process = 0
-            for chunk in resp.iter_bytes(1024):
-                if not chunk:
-                    break
-
-                process += len(chunk)
-                percentage = (process / int(length)) * 100 if length else 0
-                print(f'      -- [正在从bilibili下载流: {info} {percentage:.2f}%]', end='\r')
-                f.write(chunk)
-        print("Done.\n")
-
 async def bilibili_download(bvid, credential, output_name, output_path, high_res=False, p_index=0):
     v = video.Video(bvid=bvid, credential=credential)
-    download_url_data = await v.get_download_url(p_index)
-    detecter = video.VideoDownloadURLDataDetecter(data=download_url_data)
+    try:
+        data = await v.get_download_url(p_index)
+    except Exception as exc:
+        code = getattr(exc, 'code', None)
+        reasons = {
+            -101: '登录状态无效，请重新登录。',
+            -404: '视频不存在或不可访问，请核对 BV 号和分 P。',
+            -412: '请求被平台拒绝，请稍后重试。',
+            -352: '平台要求验证，请先在 B 站确认账号状态。',
+        }
+        reason = reasons.get(code, '请检查网络、分 P 和视频访问权限。')
+        if isinstance(code, int):
+            reason = f'接口返回 {code}。{reason}'
+        raise MediaError(f'获取 Bilibili 播放地址失败。{reason}') from exc
 
-    # 获取最佳媒体流: 返回列表中0是视频流，1是音频流
+    expected = float(data.get('timelength') or 0) / 1000
+    current_report().note('bilibili_playback', {
+        'bvid': bvid, 'page': p_index + 1, 'high_res': high_res,
+        'quality': data.get('quality'), 'expected_seconds': expected,
+    })
+    detecter = video.VideoDownloadURLDataDetecter(data=data)
     if high_res:
         streams = detecter.detect_best_streams()
     else:
         streams = detecter.detect_best_streams(video_max_quality=video.VideoQuality._480P,
                                                no_dolby_video=True, no_dolby_audio=True, no_hdr=True)
 
-    output_file = os.path.join(output_path, f"{output_name}.mp4")
-    
-    # 新版 API 使用 check_flv_mp4_stream() 替代 check_flv_stream()
-    if detecter.check_flv_mp4_stream():
-        # FLV/MP4 流下载（音视频合并）
-        temp_flv = _create_temp_media_file(output_path, ".flv")
-        await download_url_from_bili(streams[0].url, temp_flv, "FLV/MP4 音视频")
-        _run_ffmpeg_merge([temp_flv], output_file, copy_codecs=False)
-        # 删除临时文件
-        os.remove(temp_flv)
-        print(f"下载完成，存储为: {output_name}.mp4")
-    else:
-        # DASH 流下载（音视频分离）
-        temp_video = _create_temp_media_file(output_path, ".m4s")
-        temp_audio = _create_temp_media_file(output_path, ".m4s")
-        await download_url_from_bili(streams[0].url, temp_video, "视频流")
-        await download_url_from_bili(streams[1].url, temp_audio, "音频流")
-        print(f"下载完成，正在合并视频和音频")
-        _run_ffmpeg_merge([temp_video, temp_audio], output_file)
-        # 删除临时文件
-        os.remove(temp_video)
-        os.remove(temp_audio)
-        print(f"合并完成，存储为: {output_name}.mp4")
+    combined = detecter.check_flv_mp4_stream()
+    both = {'video', 'audio'}
+    parts = [('音视频', both)] if combined else [('视频流', {'video'}), ('音频流', {'audio'})]
+    if not streams or len(streams) < len(parts) or any(s is None for s in streams[:len(parts)]):
+        raise MediaError('视频源未返回完整的音视频流，请检查链接或改选其他视频。')
+
+    output_file = os.path.join(output_path, f'{output_name}.mp4')
+    os.makedirs(output_path, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='bili-', dir=output_path) as work:
+        inputs = []
+        for index, (label, required) in enumerate(parts):
+            stream = streams[index]
+            backups = getattr(stream, 'backup_url', None)
+            if combined and not backups and data.get('durl'):
+                backups = data['durl'][0].get('backup_url')
+            path = os.path.join(work, 'combined.flv' if combined else f'{index}.m4s')
+            await download_url_from_bili(stream.url, path, label, backups=backups,
+                                         required=required, expected=expected)
+            inputs.append(path)
+        merged = os.path.join(work, 'merged.mp4')
+        _run_ffmpeg_merge(inputs, merged, copy_codecs=not combined)
+        probe_tracks(merged, both, expected)
+        os.replace(merged, output_file)
+
 
 class Downloader(ABC):
     @abstractmethod
@@ -814,6 +805,15 @@ def streamlit_login_bilibili(credential_path="cred_datas/bilibili_cred.pkl"):
         return (False, None, message, None)
 
 class BilibiliDownloader(Downloader):
+    @staticmethod
+    def valid_cache(path):
+        try:
+            probe_tracks(path, {'video', 'audio'})
+        except (MediaError, ProcessFailure) as exc:
+            current_report().note('invalid_cache', str(exc))
+            return False
+        return True
+
     def __init__(self, proxy=None, no_credential=False, credential_path="cred_datas/bilibili_cred.pkl", search_max_results=3, skip_login=False):
         self.proxy = proxy
         self.search_max_results = search_max_results
@@ -933,10 +933,11 @@ class BilibiliDownloader(Downloader):
     def download_video(self, video_id, output_name, output_path, high_res=False, p_index=0):
         if not self.credential:
             print(f"Warning: 未成功配置bilibili登录凭证，下载视频可能失败！")
-        # 使用异步方法下载
-        result = asyncio.run(
-            bilibili_download(bvid=video_id, 
-                              credential=self.credential, 
+        # Create the report outside asyncio.run so all tasks inherit the same context.
+        current_report()
+        asyncio.run(
+            bilibili_download(bvid=video_id,
+                              credential=self.credential,
                               output_name=output_name, 
                               output_path=output_path,
                               high_res=high_res,

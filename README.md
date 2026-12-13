@@ -14,6 +14,23 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 ## 更新速览
 
+`v1.3.0` 重要版本更新
+
+新增功能：
+- 全面支持三服定数对齐：导入查分时可选自动匹配国服、日服或国际服定数。您也可以后续在编辑页手动修改任意曲目的定数信息。
+- 感谢[Swan416ya](https://github.com/Swan416ya)贡献的CHUNITHM MATE完整风格素材，现在切换至MATE风格将生成更好的成绩背景图。
+- 中二节奏成绩图恢复版本图标，支持国服、日服和国际服。新存档按导入时的版本显示[对应图标](docs/ChunithmLogos.md)。
+
+功能优化：
+- 感谢[meownifold](https://github.com/meownifold)贡献的视频渲染加速功能：
+    - 现在默认 CPU 完整导出将缓存成绩图与评论图层，合成速度显著提高，大多数场景可提速至30分钟以内。
+    - 新增NVIDIA GPU实验性完整导出，在视频原素材和GPU驱动支持NVIDIA NVDEC编码的情况下，可进一步加速完整视频合成，最快可缩短至10分钟以内。
+- 优化 Bilibili 谱面视频的下载问题：支持分段下载、自动跟随跳转和切换备用地址。
+- 优化曲绘图像的获取问题。
+
+UX优化：
+- 下载和合成失败时，页面显示失败阶段及已知原因。请在“错误报告与硬件检查”页面提交对应的错误报告以供我们诊断。
+
 `v1.2.8` 更新
 
 - 查分器 OAuth 重构：现在水鱼和落雪均使用新版OAuth查分路径，筛选b50更加准确。详见 [OAuth 导入说明](docs/OAuthGuide.md)。
@@ -39,15 +56,6 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 - 🛠️ **手动修正和覆盖**：如果数据源存在错误，或需要自定义非数据源覆盖的谱面，仍然可直接填写 BV/链接与分P来指定；覆盖已有缓存时先下载临时文件，成功后才替换旧文件。
 - 🛠️ 若干bilibili api和GPU视频生成模式的问题修复。我们已经注意到上游bilibili api自2026年6月后不再维护，后续会将重心逐步从流媒体搜索转向可维护的元数据开发，减少对爬虫商业api的依赖。
 
-`v1.2.4` 开发版本更新
-
-以下小补丁来自@[奕凌Yelon](https://github.com/YelonNotXTD)
-
-- ✨ **新增数据源**: 现在可以读取MuNET导出的JSON作为B50数据源了！但由于元数据完整度受限和[Dxrating](https://github.com/gekichumai/dxrating)的bug修复，我们依旧建议MuNET玩家使用DXrating网站作为中转导入成绩。
-- ✨ B50平替地板: 在一些国际服/日服数据导入方式中，现在可以保留多个与B35/B15地板同分的成绩。
-- 🛠️ 修复了在特定导入模式下，B50筛选条件不生效的bug；
-- 🛠️ 移除了maimai booklet导入方式的支持。
-
 ---
 
 ## 快速开始
@@ -64,6 +72,18 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 - 遇到问题请参考[常见问题](#常见问题)一节。
 
 > 如果你具有基本的计算机和python知识，可以独立（或者LLM辅助）完成环境配置和脚本操作，可以直接clone仓库代码，参考[安装说明](#安装说明（从源代码启动）)部分开始使用。
+
+### 从 v1.2.8 升级并保留存档
+
+**原存档可以直接使用，无需重新查分或逐个导入。** Windows 打包版建议在原目录升级，原有视频和自定义曲绘的路径也能保留。
+
+1. 完全退出旧版，备份与 `st_app.py` 同目录的 `mai_gen_videob50.db`。如调整过全局设置，请一并备份 `global_config.yaml`。
+2. 将旧的 `runtime` 文件夹改名为 `runtime_v1.2.8`，把 v1.3.0 本体包和运行环境包依次解压到原目录。覆盖同名程序文件，保留自己的 `global_config.yaml`，不要清空目录。
+3. 双击 `start.bat`。首次打开数据库时会自动补齐新字段。切换到原游戏，用原用户名进入「管理已有存档」。
+
+如果已将新版解压到其他目录，关闭两边的程序后，将旧版的 `mai_gen_videob50.db` 复制到新版 `st_app.py` 旁即可带入存档。**不要覆盖已有新存档的数据库**。视频、曲绘、生成的图片和自定义主题文件单独存放，移动目录后可能需要重新指定路径或生成图片。
+
+旧存档保留原定数、Rating、顺序、评论和剪辑设置。中二节奏如需显示原定数，请选择「存档定数」。旧存档没有导入时的各服定数快照，区服展示会参考本地曲库。升级后请重新生成中二节奏成绩背景图片，再合成视频。
 
 ## 效果预览
 
@@ -93,11 +113,11 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 国服专属的查分器导入
 
-- [x] [水鱼查分器](https://www.diving-fish.com/maimaidx/prober/)：OAuth 授权获取全部成绩，再筛选分表。查分器开启成绩掩码时仍会影响返回成绩。
+- [x] [水鱼查分器](https://www.diving-fish.com/maimaidx/prober/)：OAuth 授权获取全部成绩。
 
-- [x] [落雪查分器](https://maimai.lxns.net/)：OAuth 授权获取全部成绩，再筛选分表。
+- [x] [落雪查分器](https://maimai.lxns.net/)：OAuth 授权获取全部成绩。
 
-1.2.8 舞萌默认筛选 **B50（旧曲 35 + 新曲 15）**，可选 **AP B50（AP/AP+，跨版本最多前 50 谱）**。用户名仅用于管理本地存档，不再支持用户名、好友码、个人 Token 查分。应用登记、配置和使用步骤见 [OAuth 导入说明](docs/OAuthGuide.md)。两家公开客户端已配置，舞萌真实账号授权与成绩读取已于 2026-10-20 验证通过。
+1.2.8 舞萌默认筛选 **B50（旧曲 35 + 新曲 15）**，可选 **AP B50（AP/AP+，跨版本最多前 50 谱）**。用户名仅用于管理本地存档，不再支持用户名、好友码、个人 Token 查分。应用登记、配置和使用步骤见 [OAuth 导入说明](docs/OAuthGuide.md)。
 
 以下为国际服/日服的数据导入，需要额外操作或借助其他工具。您可以在创建存档的页面或[点此查看国际服/日服数据获取插件使用教程](docs/DataImportGuide.md)）
 
@@ -109,7 +129,7 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 以下为非官方游玩渠道的数据导入。
 
-- [x] MuNET导出的成绩数据JSON（有没有好心观众提供一个网站？）
+- [x] MuNET导出的成绩数据JSON
 
 ### 已实现特性
 
@@ -192,9 +212,7 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 - 所有曲目的成绩图片生成时都没有曲绘：
 
-    尝试访问[该链接](https://otoge-db.net/maimai/jacket/866ca42598db8c01.png)，如果不能加载到一个FFT曲绘说明网络无法链接到otoge-db。该数据库服务器不在境内，但通常不需要科学上网访问。
-
-    请检查杀毒软件/防火墙/路由器设置等任何可能拦截网站访问行为的因素。
+    在首页检查三服曲库更新后重新生成成绩图片。程序自动尝试已发布的 OSS 镜像和备用来源。首页配置的代理也用于在线曲绘请求。所有来源都失败时会列出使用默认封面的曲目；可在自定义分表编辑页为这些曲目上传本地曲绘。
 
 ### 视频抓取相关
 
@@ -291,11 +309,13 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 - Q：视频生成速度缓慢
 
-    合并完整视频的时间取决于你设置的预览时长和设备的性能，在每个片段10s的情况下，生成完整视频至少需要60分钟。
+    Windows x64 的 NVIDIA 用户可在「生成完整视频」手动选择「NVIDIA 零拷贝（实验性）」，并选 P4（均衡）或 P1（速度优先）。适用于 maimai 静态曲目背景和显卡可硬解的 8 位 H.264、HEVC、VP9、AV1。导出可能因驱动、显存或素材失败，页面会显示原因并改用较慢的 CPU 模式。使用随包程序无需安装 CUDA Toolkit。[兼容条件与构建说明](native/cuda/README.md)
+
+    输出目录已有编号片段时，默认复用这些片段。勾选「强制覆盖」可从原始素材直接生成成片。逐段导出、低内存模式、动态曲目背景和需要自动识别圆心的宽幅素材使用原有渲染流程。
 
     如果未启用 GPU 加速，本工具的性能瓶颈主要是 CPU 性能。建议在 `global_config.yaml` 中设置 `USE_GPU_ACCEL: true` 或在「合成完整视频」页面勾选 GPU 加速以显著提升渲染速度。
     
-    如果您的设备不支持 GPU 加速，该时间可能会延长到3小时甚至以上，请考虑缩减视频时长，或降低视频分辨率（不推荐，可能需要手动调整字号以防止文字错位）
+    如果您的设备不支持 GPU 加速，则仅能使用CPU渲染，具体时间将取决于您的CPU性能。如用时过长，请考虑缩减视频时长，或降低视频分辨率（不推荐，可能需要手动调整字号以防止文字错位）
 
 - Q：视频生成过程中中断，并提示无法读取某视频文件
 
@@ -367,6 +387,8 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 - [Dxrating](https://github.com/gekichumai/dxrating) 在线网页查分工具
 
+- 舞萌日服及国际服定数来自 [DXRating](https://dxrating.net/developers)。中二国际服曲库来自 [ChuniMaru](https://chunimaru.fuwamofu.net/api)，日服数据参考 [CHUNITHM 官方曲目](https://chunithm.sega.jp/music/) 和 [ChuniSupport](https://docs.chunisupport.net/api/compat-reiwa/)。各平台的封面与游戏素材权利归原权利人所有。
+
 - [otoge DB](https://github.com/zvuc/otoge-db) Online DB viewer for songs in Ongeki, Chunithm, maimai
 
 - 中二落雪查分器支持，YouTube Data API v3和部分界面重构支持，由[caiccu](https://github.com/CAICCU)参与贡献
@@ -374,8 +396,6 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 - 中二视频渲染改进分支，由[〖天蓝〗](https://github.com/MetallicAllex)制作，您仍然可以使用此分支以获得由其开发的特色功能，查看[这里](https://github.com/MetallicAllex/chu-gen-videob30/tree/get_userdata_FC)
 
 - [Tomsens Nanser](https://space.bilibili.com/255845314) 提供图片生成素材模板以及代码实现
-
-- [bilibili-api](https://github.com/Nemo2011/bilibili-api)
 
 # Credits
 

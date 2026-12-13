@@ -1,12 +1,13 @@
 from utils.theme_artifacts import validate_image_style
 import streamlit as st
-import traceback
+from utils.process_errors import user_error
 import os
 import platform
 
 from datetime import datetime
 from utils.PageUtils import load_style_config, open_file_explorer, read_global_config, write_global_config, get_game_type_text
 from utils.PathUtils import get_user_media_dir
+from utils.CudaExport import available as native_cuda_available
 from utils.VideoUtils import render_all_video_clips, combine_full_video_direct, combine_full_video_ffmpeg_concat_gl, render_complete_full_video
 from db_utils.DatabaseDataHandler import get_database_handler
 from utils.diagnostics import begin_report, capture_exception
@@ -15,7 +16,7 @@ from utils.diagnostics import begin_report, capture_exception
 def show_render_error(exc, message):
     report = capture_exception(exc, '视频生成')
     st.session_state['last_diagnostic_report'] = report.report_id
-    st.error(f"{message}: {exc}")
+    st.error(f"{message}。{user_error(exc)}")
     st.info(f"诊断编号：{report.report_id}。可在“错误报告与硬件检查”下载或手动提交完整日志。")
 
 G_config = read_global_config()
@@ -128,30 +129,43 @@ with st.container(border=True):
     v_fps = st.number_input("输出帧率 (fps)", min_value=24, max_value=120, value=_video_fps, step=1)
 
 _gpu_accel = G_config.get('USE_GPU_ACCEL', False)
+nvenc_preset = G_config.get('NVENC_PRESET', 'p4')
+native_full = (mode_str == "生成完整视频" and G_type == "maimai" and native_cuda_available()
+               and not style_config.get("options", {}).get("content_use_video_bg"))
+has_taichi = st.session_state.taichi_accel_installed
+native_enabled = False
+saved_backend = G_config.get('TAICHI_BACKEND', 'auto')
+taichi_backend = saved_backend
 with st.container(border=True):
-    st.markdown("##### 🚀 GPU 加速渲染（实验性）")
-    gpu_accel = st.checkbox(
-        "启用 Taichi GPU 加速",
-        value=_gpu_accel and st.session_state.taichi_accel_installed,
-        disabled=not st.session_state.taichi_accel_installed,
-        help="使用 Taichi GPU 合成 + FFmpeg 硬件编码加速视频渲染。如果无法勾选，请在主页检查是否安装Taichi加速组件。"
-             "启用后将自动选择可用 GPU 后端（CUDA/Vulkan/Metal）和硬件编码器（NVENC/VideoToolbox 等）。"
-    )
-    gpu_accel = gpu_accel and st.session_state.taichi_accel_installed
-    backend_options = ['auto', 'metal', 'vulkan'] if platform.system() == 'Darwin' else ['auto', 'cuda', 'vulkan']
-    saved_backend = G_config.get('TAICHI_BACKEND', 'auto')
-    taichi_backend = st.selectbox(
-        'GPU 后端', backend_options,
-        index=backend_options.index(saved_backend) if saved_backend in backend_options else 0,
-        format_func=lambda name: '自动选择（推荐）' if name == 'auto' else name.upper(),
-        disabled=not gpu_accel,
-        help='Linux 会先测试实际合成能力。CUDA 不稳定时可以选择 Vulkan；切换已启用的后端需要重新启动应用。',
-    )
-    if gpu_accel:
+    if mode_str == "生成完整视频":
+        names = {"cpu": "CPU（常规，最稳定）", "taichi": "Taichi GPU（逐段合成）", "native": "NVIDIA GPU（实验性，速度最快，推荐）"}
+        modes = ["cpu"] + (["taichi"] if has_taichi else []) + (["native"] if native_full else [])
+        default = "taichi" if _gpu_accel and has_taichi else "cpu"
+        if _gpu_accel and native_full and G_config.get('USE_EXPERIMENTAL_NATIVE_CUDA', False):
+            default = "native"
+        mode = st.radio("完整视频渲染方式", modes, index=modes.index(default), format_func=names.get)
+        gpu_accel = mode != "cpu"
+        native_enabled = mode == "native"
+    else:
+        gpu_accel = st.checkbox("启用 Taichi GPU 片段渲染", value=_gpu_accel and has_taichi, disabled=not has_taichi)
+    if native_enabled:
+        taichi_backend = "auto"
+        st.warning("实验性导出可能失败。显卡和驱动须支持素材硬解及 H.264 硬编。驱动、显存或素材不兼容时，"
+                   "会自动重新用 CPU 导出，耗时可能略有增加。")
+        nvenc_preset = st.selectbox("零拷贝导出的 NVENC 编码预设", ["p4", "p1"],
+            index=1 if nvenc_preset == "p1" else 0,
+            format_func=lambda preset: "P4（均衡）" if preset == "p4" else "P1（速度优先）")
+        st.caption("支持 8 位 4:2:0 的 H.264、HEVC、VP9 和 AV1。")
+    elif gpu_accel:
+        backend_options = ['auto', 'metal', 'vulkan'] if platform.system() == 'Darwin' else ['auto', 'cuda', 'vulkan']
+        taichi_backend = st.selectbox('GPU 后端', backend_options,
+            index=backend_options.index(saved_backend) if saved_backend in backend_options else 0,
+            format_func=lambda name: '自动选择（推荐）' if name == 'auto' else name.upper(),
+            help='切换已启用的 Taichi 后端需要重新启动应用。')
         from utils.TaichiAccel import get_backend_name
         active_backend = get_backend_name()
         if active_backend:
-            st.caption(f'当前已启用：{active_backend.upper()}')
+            st.caption(f'Taichi 已初始化：{active_backend.upper()}')
             if taichi_backend not in ('auto', active_backend):
                 st.warning('更换 GPU 后端后，请重新启动应用再生成视频。')
 
@@ -170,9 +184,7 @@ try:
                                                                 archive_name=archive_name
                                                             )
 except Exception as e:
-    st.error(f"读取存档配置失败: {e}")
-    with st.expander("错误详情"):
-        st.error(traceback.format_exc())
+    show_render_error(e, '读取存档配置失败')
     st.stop()
 
 if not main_configs:
@@ -197,13 +209,28 @@ def save_video_render_config(include_main=True):
     G_config['VIDEO_TRANS_ENABLE'] = trans_enable
     G_config['VIDEO_TRANS_TIME'] = trans_time
     G_config['USE_GPU_ACCEL'] = gpu_accel
-    G_config['TAICHI_BACKEND'] = taichi_backend
+    if not native_enabled:
+        G_config['TAICHI_BACKEND'] = taichi_backend
+    if v_mode_index == 1:
+        G_config['USE_EXPERIMENTAL_NATIVE_CUDA'] = native_enabled
+    if native_enabled:
+        G_config['NVENC_PRESET'] = nvenc_preset
     write_global_config(G_config)
     st.toast("配置已保存！")
 
+def _make_st_progress(container):
+    bar = container.progress(0, text="准备渲染...")
+
+    def callback(index, count, frame, frames, name):
+        overall = (index + frame / max(1, frames)) / max(1, count)
+        bar.progress(min(overall, 1.0), text=f"{overall:.0%} | {index+1}/{count} {name} ({frame}/{frames})")
+
+    return callback
+
+
 if st.button("开始生成视频", use_container_width=True, type="primary"):
     report = begin_report('视频生成', settings={'game_type': G_type, 'resolution': [v_res_width, v_res_height],
-                          'fps': v_fps, 'gpu': gpu_accel, 'taichi_backend': taichi_backend})
+                          'fps': v_fps, 'gpu': gpu_accel, 'taichi_backend': taichi_backend, 'experimental_native_cuda': native_enabled})
     st.session_state['last_diagnostic_report'] = report.report_id
     save_video_render_config(include_main=not (v_mode_index == 0 and no_main_clip))
     video_res = (v_res_width, v_res_height)
@@ -212,23 +239,11 @@ if st.button("开始生成视频", use_container_width=True, type="primary"):
     try:
         from utils.AccelRenderer import check_ffmpeg_version
         check_ffmpeg_version()
-    except RuntimeError as e:
-        st.error(f"❌ FFmpeg 版本检查失败: {e}")
+    except Exception as e:
+        show_render_error(e, 'FFmpeg 版本检查失败')
         st.stop()
 
     placeholder = st.empty()
-
-    # GPU 加速时创建 Streamlit 进度回调
-    def _make_st_progress(container):
-        progress_bar = container.progress(0, text="准备渲染...")
-        status_text = container.empty()
-        def callback(clip_idx, total_clips, frame, total_frames, clip_name):
-            clip_progress = clip_idx / total_clips if total_clips > 0 else 0
-            frame_progress = frame / total_frames if total_frames > 0 else 0
-            overall = (clip_idx + frame_progress) / total_clips if total_clips > 0 else 0
-            progress_bar.progress(min(overall, 1.0),
-                text=f"🚀 正在渲染: {int(overall * 100)}% | 片段 {clip_idx+1}/{total_clips}: {clip_name} ({frame}/{total_frames})")
-        return callback if gpu_accel else None
 
     if v_mode_index == 0:
         try:
@@ -279,12 +294,17 @@ if st.button("开始生成视频", use_container_width=True, type="primary"):
                         video_trans_time=trans_time,
                         full_last_clip=False,
                         use_gpu_accel=gpu_accel,
+                        allow_native_cuda=native_enabled,
+                        fallback_callback=st.warning,
+                        nvenc_preset=nvenc_preset,
                         taichi_backend=taichi_backend,
                         progress_callback=progress_cb,
                         force_render=force_render_clip
                     )
                     if output_info['status'] != 'success':
                         raise RuntimeError(output_info['info'])
+                    report.note('complete_export', {'renderer': output_info['renderer'],
+                                                    'fallback_reason': output_info.get('fallback_reason')})
                     st.write(output_info['info'])
             st.success("完整视频生成结束！点击下方按钮打开视频所在文件夹")
         except Exception as e:
@@ -311,10 +331,10 @@ with st.expander("展开其他视频生成方案"):
             try:
                 from utils.AccelRenderer import check_ffmpeg_version
                 check_ffmpeg_version()
-            except RuntimeError as e:
-                st.error(f"❌ FFmpeg 版本检查失败: {e}")
+            except Exception as e:
+                show_render_error(e, 'FFmpeg 版本检查失败')
                 st.stop()
-            if gpu_accel:
+            if gpu_accel and st.session_state.taichi_accel_installed:
                 # GPU 低内存模式：未烘焙片段 + transition island xfade/concat
                 try:
                     progress_cb = _make_st_progress(st.container())
@@ -334,6 +354,7 @@ with st.expander("展开其他视频生成方案"):
                             video_trans_time=trans_time,
                             full_last_clip=False,
                             use_gpu_accel=True,
+                            allow_native_cuda=False,
                             taichi_backend=taichi_backend,
                             progress_callback=progress_cb,
                             force_render=force_render_clip
@@ -346,25 +367,29 @@ with st.expander("展开其他视频生成方案"):
                     show_render_error(e, 'GPU低内存模式生成失败')
             else:
                 # CPU快速模式：原有逻辑
-                with st.spinner("正在生成所有视频片段……"):
-                    render_all_video_clips(
-                        game_type=G_type,
-                        style_config=style_config,
-                        main_configs=main_configs,
-                        video_output_path=video_output_path, 
-                        video_res=video_res, 
-                        video_bitrate=v_bitrate_kbps,
-                        video_fps=v_fps,
-                        intro_configs=intro_configs,
-                        ending_configs=ending_configs,
-                        auto_add_transition=trans_enable, 
-                        trans_time=trans_time,
-                        force_render=force_render_clip
-                    )
-                    st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
-                with st.spinner("正在拼接视频……"):
-                    combine_full_video_direct(video_output_path, video_fps=v_fps)
-                st.success("所有任务已退出，请从上方按钮打开文件夹查看视频生成结果")
+                try:
+                    with st.spinner("正在生成所有视频片段……"):
+                        render_all_video_clips(
+                            game_type=G_type,
+                            style_config=style_config,
+                            main_configs=main_configs,
+                            video_output_path=video_output_path,
+                            video_res=video_res,
+                            video_bitrate=v_bitrate_kbps,
+                            video_fps=v_fps,
+                            intro_configs=intro_configs,
+                            ending_configs=ending_configs,
+                            auto_add_transition=trans_enable,
+                            trans_time=trans_time,
+                            use_gpu_accel=False,
+                            force_render=force_render_clip
+                        )
+                        st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
+                    with st.spinner("正在拼接视频……"):
+                        combine_full_video_direct(video_output_path, video_fps=v_fps)
+                    st.success("视频拼接完成，请打开输出文件夹查看结果。")
+                except Exception as exc:
+                    show_render_error(exc, "CPU 片段拼接失败")
 
     with st.container(border=True):
         st.write("【更多过渡效果】使用ffmpeg concat生成视频，允许自定义片段过渡效果")
@@ -386,23 +411,26 @@ with st.expander("展开其他视频生成方案"):
             if st.button("使用ffmpeg concat生成视频"):
                 save_video_render_config()
                 video_res = (v_res_width, v_res_height)
-                with st.spinner("正在生成所有视频片段……"):
-                    render_all_video_clips(
-                        game_type=G_type,
-                        style_config=style_config,
-                        main_configs=main_configs,
-                        video_output_path=video_output_path, 
-                        video_res=video_res, 
-                        video_bitrate=v_bitrate_kbps,
-                        video_fps=v_fps,
-                        intro_configs=intro_configs,
-                        ending_configs=ending_configs,
-                        auto_add_transition=trans_enable,
-                        trans_time=trans_time,
-                        force_render=force_render_clip
-                    )
-                    st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
-                with st.spinner("正在拼接视频……"):
-                    combine_full_video_ffmpeg_concat_gl(video_output_path, trans_name, trans_time)
-                    st.info("已启动视频拼接任务，请在控制台窗口查看进度……")
-                st.success("所有任务已退出，请从上方按钮打开文件夹查看视频生成结果")
+                try:
+                    with st.spinner("正在生成所有视频片段……"):
+                        render_all_video_clips(
+                            game_type=G_type,
+                            style_config=style_config,
+                            main_configs=main_configs,
+                            video_output_path=video_output_path,
+                            video_res=video_res,
+                            video_bitrate=v_bitrate_kbps,
+                            video_fps=v_fps,
+                            intro_configs=intro_configs,
+                            ending_configs=ending_configs,
+                            auto_add_transition=trans_enable,
+                            trans_time=trans_time,
+                            force_render=force_render_clip
+                        )
+                        st.info("已启动批量视频片段生成，请在控制台窗口查看进度……")
+                    with st.spinner("正在拼接视频……"):
+                        combine_full_video_ffmpeg_concat_gl(video_output_path, trans_name, trans_time)
+                        st.info("已启动视频拼接任务，请在控制台窗口查看进度……")
+                    st.success("视频拼接完成，请打开输出文件夹查看结果。")
+                except Exception as exc:
+                    show_render_error(exc, "视频转场拼接失败")

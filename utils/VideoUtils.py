@@ -1,6 +1,8 @@
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import time
+import cv2
 import numpy as np
 import subprocess
 import traceback
@@ -12,6 +14,8 @@ from utils.VisionUtils import find_circle_center, draw_center_marker
 from utils.PageUtils import remove_invalid_chars
 from utils.TextRenderer import TextRenderer, TextStyle, LayoutConfig
 from utils.AccelRenderer import get_ffmpeg_binary
+from utils.process_errors import user_error
+from utils.CpuCompositor import cache_game_scene, cache_info_scene, opaque_export
 from typing import Union, Tuple
 from utils.style_config import resolve_bgm
 from utils.theme_artifacts import clip_recipe, clip_is_current, record_clip_recipe, validate_image_style, record_clip_order, ordered_clip_files
@@ -185,7 +189,7 @@ def normalize_audio_volume(clip, target_dbfs=-20):
         return clip
 
 
-def create_info_segment(clip_config, style_config, resolution, section="intro"):
+def create_info_segment(clip_config, style_config, resolution, section="intro", resources=None):
     """ 合成一个信息介绍的Moviepy Clip，用于开场或结尾 """
 
     clip_name = clip_config.get('clip_title_name', '开场/结尾片段')
@@ -206,12 +210,14 @@ def create_info_segment(clip_config, style_config, resolution, section="intro"):
     bg_image = ImageClip(intro_text_bg_path).with_duration(clip_config['duration'])
     bg_image = bg_image.with_effects([vfx.Resize(width=resolution[0])])
 
-    bg_video = VideoFileClip(intro_video_bg_path)
-    # 移除音频以避免循环时的索引错误
-    bg_video = bg_video.without_audio()
-    bg_video = bg_video.with_effects([vfx.Loop(duration=clip_config['duration']), 
-                                      vfx.MultiplyColor(0.75),
-                                      vfx.Resize(width=resolution[0])])
+    bg_video = VideoFileClip(intro_video_bg_path, audio=False)
+    if resources is not None:
+        resources.enter_context(bg_video)
+    bg_video = bg_video.with_effects([vfx.Loop(duration=clip_config['duration'])])
+    brightness = (np.arange(256) * 0.75).astype(np.uint8)
+    bg_video = bg_video.image_transform(lambda frame: cv2.LUT(frame, brightness))
+    if bg_video.w != resolution[0]:
+        bg_video = bg_video.with_effects([vfx.Resize(width=resolution[0])])
 
     # 创建文字图层
     text_clip, text_pos = edit_info_text_clip(clip_config, resolution, style_config)
@@ -237,23 +243,28 @@ def create_info_segment(clip_config, style_config, resolution, section="intro"):
         use_bgclip=True
     )
 
+    cache_info_scene(composite_clip, bg_video, bg_image, text_clip, text_pos)
     # 为整个composite_clip添加bgm
     bg_audio = AudioFileClip(intro_bgm_path)
+    if resources is not None:
+        resources.enter_context(bg_audio)
     bg_audio = bg_audio.with_effects([afx.AudioLoop(duration=clip_config['duration'])])
     composite_clip = composite_clip.with_audio(bg_audio)
 
     return composite_clip.with_duration(clip_config['duration'])
 
 
-def edit_game_video_clip(game_type, clip_config, resolution, auto_center_align=False) -> Union[VideoFileClip, tuple]:
+def edit_game_video_clip(game_type, clip_config, resolution, auto_center_align=False, resources=None) -> Union[VideoFileClip, tuple]:
     if 'video' in clip_config and clip_config['video'] is not None and os.path.exists(clip_config['video']):
-        video_clip = VideoFileClip(clip_config['video'])
+        # Resize at decode time so Python only receives the game window.
+        height_ratio = 0.5 if game_type == "maimai" else 0.667
+        video_clip = VideoFileClip(clip_config['video'],
+                                   target_resolution=(None, height_ratio * resolution[1]),
+                                   resize_algorithm="lanczos")
+        if resources is not None:
+            resources.enter_context(video_clip)
         # 添加调试信息
         print(f"Start time: {clip_config['start']}, Clip duration: {video_clip.duration}, End time: {clip_config['end']}")
-        # 等比例缩放
-        h_resize_ratio = 0.5 if game_type == "maimai" else 0.667  # 540/1080 for maimai, 720/1080 for chunithm
-        video_clip = video_clip.with_effects([vfx.Resize(height=h_resize_ratio * resolution[1])])
-
         # height and width after init resize
         video_height = video_clip.h
         video_width = video_clip.w
@@ -286,7 +297,7 @@ def edit_game_video_clip(game_type, clip_config, resolution, auto_center_align=F
 
         if game_type == "maimai":
             visual_center = None
-            if auto_center_align:
+            if auto_center_align and video_width > video_height + 2:
                 # 从未剪裁的视频中提取中间一帧用于分析
                 analysis_frame = video_clip.get_frame(t=(video_clip.duration / 2))
                 # 检测传入谱面确认视频的视觉中心，此操作的目的是为了识别原始视频存在中心偏移的情况
@@ -510,7 +521,8 @@ def create_video_segment(
         game_type: str,
         clip_config: dict, 
         style_config: dict, 
-        resolution: tuple
+        resolution: tuple,
+        resources=None
     ):
     print(f"正在合成视频片段: {clip_config['clip_title_name']}")
     
@@ -547,9 +559,9 @@ def create_video_segment(
     if using_video_content_bg:
         bg_video_path = style_config['asset_paths'].get('content_bg_video', None)
         if bg_video_path and os.path.exists(bg_video_path):
-            bg_clip = VideoFileClip(bg_video_path)
-            # 移除音频以避免循环时的索引错误
-            bg_clip = bg_clip.without_audio()
+            bg_clip = VideoFileClip(bg_video_path, audio=False)
+            if resources is not None:
+                resources.enter_context(bg_clip)
             bg_clip = bg_clip.with_effects([vfx.Loop(duration=clip_config['duration']), 
                                               vfx.Resize(width=resolution[0]),
                                               vfx.MultiplyColor(0.8)])  # apply 80% brightness on bg video
@@ -565,7 +577,7 @@ def create_video_segment(
     else:
         auto_align = True
     # 拆分clip处理逻辑到单独的函数
-    video_clip, video_pos = edit_game_video_clip(game_type, clip_config, resolution, auto_center_align=auto_align)
+    video_clip, video_pos = edit_game_video_clip(game_type, clip_config, resolution, auto_center_align=auto_align, resources=resources)
     text_clip, text_pos = edit_game_text_clip(game_type, clip_config, resolution, style_config)
 
     # 叠放剪辑，以生成完整片段
@@ -580,6 +592,9 @@ def create_video_segment(
         use_bgclip=True  # 必须设置为true，否则其上透明素材的通道会失效（疑似为moviepy2.0的bug）
     )
 
+    if bg_clip is bg_image_clip:
+        cache_game_scene(composite_clip, bg_clip, video_clip, video_pos,
+                         main_image_clip, text_clip, text_pos)
     return composite_clip.with_duration(clip_config['duration'])
 
 
@@ -639,7 +654,7 @@ def add_clip_with_transition(clips, new_clip, set_start=False, trans_time=1):
 def create_full_video(game_type: str, style_config: dict, resolution: tuple,
                       main_configs: list, 
                       intro_configs: list = None, ending_configs: list = None,
-                      auto_add_transition=True, trans_time=1, full_last_clip=False):
+                      auto_add_transition=True, trans_time=1, full_last_clip=False, resources=None):
     """ 创建完整视频的 Moviepy Clip，包含开场、主要视频片段和结尾片段 """
     clips = []
     ending_clips = []
@@ -649,7 +664,7 @@ def create_full_video(game_type: str, style_config: dict, resolution: tuple,
         print(f"处理开场片段，共 {len(intro_configs)} 个")
         for idx, clip_config in enumerate(intro_configs):
             print(f"开场片段 {idx + 1}: 配置键 = {list(clip_config.keys())}")
-            clip = create_info_segment(clip_config, style_config, resolution)
+            clip = create_info_segment(clip_config, style_config, resolution, resources=resources)
             clip = normalize_audio_volume(clip)
             add_clip_with_transition(clips, clip, 
                                     set_start=True, 
@@ -669,13 +684,13 @@ def create_full_video(game_type: str, style_config: dict, resolution: tuple,
             clip_config['duration'] = full_clip_duration - start_time
             clip_config['end'] = full_clip_duration
 
-            clip = create_video_segment(game_type, clip_config, style_config, resolution)  
+            clip = create_video_segment(game_type, clip_config, style_config, resolution, resources)
             clip = normalize_audio_volume(clip)
 
             combined_start_time = clips[-1].end - trans_time
             ending_clips.append(clip)     
         else:
-            clip = create_video_segment(game_type, clip_config, style_config, resolution)  
+            clip = create_video_segment(game_type, clip_config, style_config, resolution, resources)
             clip = normalize_audio_volume(clip)
 
             add_clip_with_transition(clips, clip, 
@@ -685,7 +700,7 @@ def create_full_video(game_type: str, style_config: dict, resolution: tuple,
     # 处理结尾片段
     if ending_configs:
         for clip_config in ending_configs:
-            clip = create_info_segment(clip_config, style_config, resolution, section="ending")
+            clip = create_info_segment(clip_config, style_config, resolution, section="ending", resources=resources)
             clip = normalize_audio_volume(clip)
             if full_last_clip:
                 ending_clips.append(clip)
@@ -948,10 +963,11 @@ def render_one_video_clip(
         clip.close()
         return {"status": "success", "info": f"合成视频片段{video_file_name}成功"}
     except Exception as e:
-        print(f"Error: 合成视频片段{video_file_name}时发生异常: {traceback.print_exc()}")
-        return {"status": "error", "info": f"合成视频片段{video_file_name}时发生异常: {traceback.print_exc()}"}
-   
-    
+        from utils.diagnostics import capture_exception
+        capture_exception(e, '合成视频片段')
+        return {"status": "error", "info": f"合成视频片段 {video_file_name} 失败。{user_error(e)}"}
+
+
 def render_complete_full_video(
         username: str,
         game_type: str,
@@ -963,10 +979,13 @@ def render_complete_full_video(
         video_fps: int = 60,
         video_trans_enable: bool = True, video_trans_time: float = 1.0, full_last_clip: bool = False,
         use_gpu_accel: bool = None, use_baked_fade: bool = None, progress_callback=None,
-        force_render: bool = False, taichi_backend=None):
+        force_render: bool = False, taichi_backend=None, allow_native_cuda=False, nvenc_preset="p4",
+        fallback_callback=None):
     """ 根据完整配置合成完整视频，并保存到指定路径的文件。
-        当 use_gpu_accel=True 时，先用 GPU 加速渲染所有片段，再用 FFmpeg 拼接。
-        use_baked_fade: 已废弃，仅为兼容旧调用保留。GPU 路线默认使用低内存 transition island + concat。
+        allow_native_cuda: 显式尝试实验性 NVIDIA 完整导出。已有编号片段优先复用。
+        fallback_callback: 切换到常规路线前，告知界面原因和即将使用的模式。
+        nvenc_preset: 零拷贝导出的 NVENC 预设，p4 为均衡，p1 为速度优先。
+        use_baked_fade: 已废弃，仅为兼容旧调用保留。
         force_render: 是否覆盖已存在的 GPU 渲染片段，默认保留并跳过同名片段。
     """
     # 检查是否启用 GPU 加速
@@ -974,14 +993,66 @@ def render_complete_full_video(
         from utils.PageUtils import read_global_config
         use_gpu_accel = read_global_config().get('USE_GPU_ACCEL', False)
 
+    fallback_reason = None
+
+    def notify_fallback(message):
+        nonlocal fallback_reason
+        fallback_reason = message
+        print(message)
+        if fallback_callback is not None:
+            fallback_callback(message)
+
+    if use_gpu_accel:
+        from utils.PathUtils import resolve_game_video
+        assets = Path.cwd()
+        main_configs = [dict(cfg, video=resolve_game_video(cfg.get('video'), assets)) for cfg in main_configs or []]
+        if taichi_backend is None:
+            from utils.PageUtils import read_global_config
+            taichi_backend = read_global_config().get('TAICHI_BACKEND', 'auto')
+        if allow_native_cuda and taichi_backend in ('auto', 'cuda'):
+            from utils import CudaExport
+            directory = Path(video_output_path)
+            reuse = not force_render and any(p.name.partition('_')[0].isdigit() for p in directory.glob('*_*.mp4'))
+            if reuse:
+                notify_fallback("检测到已有编号片段，使用常规逐段渲染与拼接来复用缓存。")
+            else:
+                try:
+                    if game_type != "maimai" or full_last_clip or style_config.get('options', {}).get('content_use_video_bg'):
+                        raise CudaExport.Unsupported("当前游戏、动态曲目背景或完整末曲设置需要常规合成")
+                    if not CudaExport.available():
+                        raise CudaExport.Unsupported("未找到 Windows x64 NVIDIA 驱动或随包合成器")
+                    job = dict(style=style_config, main=main_configs, intro=intro_configs, ending=ending_configs)
+                    stats = CudaExport.render(
+                        job, assets, directory / f"{username}_FULL_VIDEO.mp4", video_res, video_fps,
+                        video_trans_time if video_trans_enable else 0, video_bitrate,
+                        get_ffmpeg_binary("ffmpeg"), get_ffmpeg_binary("ffprobe"),
+                        progress=progress_callback, preset=nvenc_preset)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    from utils.diagnostics import capture_exception
+                    capture_exception(exc, 'NVIDIA 导出回退')
+                    notify_fallback(f"实验性 NVIDIA 导出未完成：{user_error(exc)} 正在改用常规 CPU 导出，预计耗时更长。")
+                    use_gpu_accel = False
+                else:
+                    info = (f"NVIDIA 零拷贝导出完成（{nvenc_preset.upper()}），{stats['frames']} 帧，"
+                            f"总耗时 {stats['elapsed_s']:.2f} 秒（{stats['export_fps']:.1f} fps）")
+                    print(f"[GPU] {info}")
+                    return {"status": "success", "renderer": "native_cuda", "info": info}
+
     if use_gpu_accel:
         try:
             from utils.TaichiAccel import init_taichi, is_available
-            if taichi_backend is None:
-                from utils.PageUtils import read_global_config
-                taichi_backend = read_global_config().get('TAICHI_BACKEND', 'auto')
-            init_taichi(taichi_backend)
-            if is_available():
+            try:
+                init_taichi(taichi_backend)
+                taichi_ready = is_available()
+            except RuntimeError as exc:
+                if not fallback_reason:
+                    raise
+                notify_fallback(f"常规 Taichi 无法初始化：{exc}。正在改用 CPU 导出，预计耗时更长。")
+                taichi_ready = False
+            else:
+                if not taichi_ready:
+                    notify_fallback("常规 Taichi 后端不可用，正在改用 CPU 导出，预计耗时更长。")
+            if taichi_ready:
                 from utils.AccelRenderer import render_all_clips_accel, detect_hw_encoder
                 print("=" * 60)
                 print("🚀 使用 GPU 加速完整视频生成模式")
@@ -1043,16 +1114,15 @@ def render_complete_full_video(
                 print(f"[Timer] 完整视频生成总耗时: {t_total:.2f}s")
                 print(f"[Timer] ============================================")
                 print(f"[AccelRenderer] ✓ 完整视频生成完成: {final_path}")
-                return {"status": "success", "info": f"GPU加速合成完整视频成功"}
-            else:
-                print("[VideoUtils] Taichi 初始化失败，回退到 CPU 渲染")
+                return {"status": "success", "renderer": "taichi", "fallback_reason": fallback_reason,
+                        "info": f"已使用常规 Taichi 逐段渲染与拼接完成导出（编码器：{hw_codec_name}）"}
         except ImportError:
-            print("[VideoUtils] Taichi 未安装，回退到 CPU 渲染")
+            notify_fallback("常规 Taichi 组件不可用，正在改用 CPU 导出，预计耗时更长。")
 
     # CPU 渲染回退路径
     print(f"正在合成完整视频...")
     temporary_output = os.path.join(video_output_path, f'.render-full-{uuid4().hex}.mp4')
-    final_video = None
+    resources = ExitStack()
     try:
         final_video = create_full_video(
             game_type=game_type,
@@ -1063,8 +1133,10 @@ def render_complete_full_video(
             resolution=video_res,
             auto_add_transition=video_trans_enable,
             trans_time=video_trans_time,
-            full_last_clip=full_last_clip
+            full_last_clip=full_last_clip,
+            resources=resources
         )
+        resources.enter_context(final_video)
         # 使用 CPU 渲染，质量设为 balanced (medium preset)
         output_file = os.path.join(video_output_path, f"{username}_FULL_VIDEO.mp4")
         
@@ -1075,6 +1147,8 @@ def render_complete_full_video(
         print(f"视频比特率: {video_bitrate}")
         print("=" * 60)
         
+        if video_trans_enable and not full_last_clip:
+            final_video = opaque_export(final_video, video_trans_time)
         final_video.write_videofile(
             temporary_output,
             fps=video_fps,
@@ -1087,20 +1161,18 @@ def render_complete_full_video(
             logger='bar'
         )
         print("✓ CPU 渲染完成")
-        final_video.close()
-        final_video = None
         from utils.media_probe import probe_media
         probe_media(temporary_output)
         os.replace(temporary_output, output_file)
-        return {"status": "success", "info": f"合成完整视频成功"}
+        return {"status": "success", "renderer": "moviepy_cpu", "fallback_reason": fallback_reason,
+                "info": "已使用常规 CPU 模式完成完整视频导出。"}
     except Exception as e:
         from utils.diagnostics import capture_exception
         capture_exception(e, 'CPU完整视频')
         print(f"Error: 合成完整视频时发生异常: {traceback.format_exc()}")
-        return {"status": "error", "info": f"合成完整视频时发生异常: {traceback.format_exc()}"}
+        return {"status": "error", "info": user_error(e)}
     finally:
-        if final_video is not None:
-            final_video.close()
+        resources.close()
         if os.path.exists(temporary_output):
             os.remove(temporary_output)
 
@@ -1193,7 +1265,7 @@ def _get_video_duration(filepath: str) -> float:
         '-of', 'default=noprint_wrappers=1:nokey=1',
         filepath
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = _run_subprocess_checked(cmd, "读取视频时长")
     try:
         return float(result.stdout.strip())
     except ValueError:
@@ -1562,7 +1634,7 @@ def _combine_with_xfade(video_clip_path: str, sorted_files: list,
     cmd += ['-c:a', 'aac', '-b:a', '192k']
     cmd += [output_path]
 
-    subprocess.run(cmd, check=True)
+    _run_subprocess_checked(cmd, "FFmpeg 转场拼接")
     print("视频拼接完成（含转场效果）")
     return output_path
 
@@ -1609,6 +1681,7 @@ def combine_full_video_ffmpeg_concat_gl(video_clip_path, trans_name="fade", tran
     ]
     print(f"执行命令: {' '.join(cmd)}")
 
-    subprocess.run(cmd, check=True, cwd=project_root)
+    from utils.diagnostics import execute
+    execute(cmd, "Node 视频拼接", cwd=project_root)
 
     return output_path

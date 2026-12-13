@@ -1,6 +1,8 @@
 import streamlit as st
 from utils.app_version import APP_VERSION
 from utils.metadata_release import resolve_metadata_file
+from utils.regional_catalog import REGIONS, CatalogError, check_due, load_catalog, sync_catalog
+from requests import RequestException
 from utils.PageUtils import change_theme, get_game_type_text, update_music_metadata, DEFAULT_STYLE_CONFIG_FILE_PATH, get_db_manager, clear_all_user_data
 from utils.DataUtils import load_metadata
 from db_utils.DataMigration import old_data_migration
@@ -214,9 +216,9 @@ with st.container(border=True):
 with st.container(border=True):
     st.markdown("### ⚠️ 重要提示（第一次使用请仔细阅读）")
     st.info("**数据缓存**: 本工具的缓存数据均保存在本地，若您中途退出或意外刷新页面，可在任意步骤加载已有存档继续编辑。", icon="💾")
-    st.warning(""" **生成时间与加速**: 本工具默认使用纯CPU渲染方案，**渲染时间可能较长**，如果您的设备带有显卡，可尝试安装GPU加速组件。
-    - 如果使用纯CPU渲染，**渲染时间视硬件性能，在约1~4小时左右** (渲染期间，可以正常使用您的设备)
-    - 如果安装并启用GPU加速组件（见下方），**渲染时间可能缩短至30分钟以内**（具体时间取决于您的GPU性能）
+    st.warning(""" **生成时间与加速**: 本工具默认使用纯CPU渲染方案，**渲染时间可能较长**，如果您的设备带有显卡，可尝试GPU加速。
+    - 如果使用纯CPU渲染，**渲染时间视视频总时长和硬件性能，在约10-60分钟左右** (渲染期间，可以正常使用您的设备)
+    - 如果您使用Nvidia GPU，可选安装并启用GPU加速组件（见下方），**渲染时间可能缩短至10分钟以内**（具体时间取决于您的GPU性能）
     - 如果您正在使用一台公共或计时设备，请务必注意预留足够的使用时间
     """, icon="🕐")
     st.success("**问题反馈**: 使用过程中遇到任何问题，可以前往Github页面发起issue，或加入QQ群：[994702414](https://qm.qq.com/q/ogt02jHEjK) 反馈", icon="💬")
@@ -241,8 +243,12 @@ st.markdown("### 🔧 系统状态")
 # Taichi加速组件状态
 with st.container(border=False):
     if not st.session_state.taichi_accel_installed:
-        st.warning("尚未安装 GPU 加速组件。整合包用户请完整更新 runtime；源码部署请在自己的虚拟环境安装 requirements-gpu.txt。")
-        st.code(f'"{sys.executable}" -m pip install -r requirements-gpu.txt', language='text')
+        from utils.CudaExport import available as native_cuda_available
+        if G_type == "maimai" and native_cuda_available():
+            st.info("已找到 NVIDIA 合成器和驱动，可在「生成完整视频」选择实验性零拷贝模式。导出时会实测硬件；失败时自动改用较慢的 CPU 模式。")
+        else:
+            st.warning("尚未安装 GPU 加速组件。整合包用户请完整更新 runtime；源码部署请在自己的虚拟环境安装 requirements-gpu.txt。")
+            st.code(f'"{sys.executable}" -m pip install -r requirements-gpu.txt', language='text')
     else:
         st.success("✅ GPU加速组件已安装，您已可以在合成视频前启用GPU加速！", icon="⚡")
 
@@ -328,6 +334,26 @@ with st.container(border=True):
 
 # 乐曲元数据更新
 st.divider()
+st.markdown("#### 🌐 三服定数与曲绘")
+with st.container(border=True):
+    manual = st.button("检查三服曲库更新", key="refresh_regional_catalog")
+    if manual or (check_due() and not st.session_state.get("checked_regional_catalog")):
+        st.session_state.checked_regional_catalog = True
+        try:
+            with st.spinner("正在检查服务器每周发布的三服曲库…"):
+                sync_catalog()
+            st.session_state.pop("regional_catalog_warning", None)
+        except (OSError, ValueError, TypeError, KeyError, RequestException) as exc:
+            st.session_state.regional_catalog_warning = f"三服曲库检查未完成：{exc}"
+    if warning := st.session_state.get("regional_catalog_warning"):
+        st.warning(warning)
+    try:
+        regional = load_catalog(G_type)
+        st.write(" · ".join(f"{name} {regional.versions[region]}" for region, name in REGIONS.items()))
+        st.caption(f"当前使用 {regional.revision}。可在查分时选择定数区服。")
+    except CatalogError as exc:
+        st.info(str(exc))
+
 st.markdown("#### 📚 更新乐曲元数据")
 with st.container(border=True):
     try:

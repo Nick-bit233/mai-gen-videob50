@@ -5,12 +5,13 @@ import os
 from pathlib import Path
 import tempfile
 
+from utils.chunithm_logos import DEFAULT_LOGOS, is_builtin_logo
 from utils.themes import DEFAULT_STYLES
 
 STYLE_CONFIG_PATH = "./static/video_style_config.json"
 INITIAL_STYLES = {"maimai": "Prism", "chunithm": "Verse"}
 RESET_STYLES = {"maimai": "Prism", "chunithm": "X-Verse"}
-CONSTANT_MODES = {"cn": "国服", "latest": "最新", "compare": "定数对比"}
+CONSTANT_MODES = {"cn": "国服", "latest": "最新（日服）", "compare": "定数对比", "archive": "存档定数"}
 
 
 def preset_style(game_type, name=None):
@@ -49,6 +50,9 @@ def normalize_style(style, game_type):
     result["type"] = game_type
     if game_type == "chunithm":
         constant_mode(result)
+        for key, logo in DEFAULT_LOGOS.items():
+            if is_builtin_logo(old_paths.get(key)):
+                result["asset_paths"][key] = logo
         legacy_audio = Path("static/assets/audios/intro_chunithm_verse.mp3").resolve()
         for audio_key in ("intro_bgm", "ending_bgm"):
             audio_path = Path(result["asset_paths"].get(audio_key) or "")
@@ -57,6 +61,20 @@ def normalize_style(style, game_type):
         old_base = Path(old_paths.get("score_image_base") or "").resolve()
         if old_base == Path("static/assets/images/Chunithm/content_base_chunithm_verse.png").resolve():
             result["asset_paths"]["score_image_base"] = defaults["asset_paths"]["score_image_base"]
+        if name == "MATE":
+            # MATE used to share every card asset with Verse; move saved configs to its own set.
+            legacy_assets = Path("static/assets/images/Chunithm").resolve()
+            legacy_base = (Path("static/assets/images/Chunithm/ConstantDisplay/content_base.png").resolve(),
+                           Path("static/assets/images/Chunithm/content_base_chunithm_verse.png").resolve())
+            if Path(old_paths.get("score_image_assets_path") or "").resolve() == legacy_assets:
+                result["asset_paths"]["score_image_assets_path"] = defaults["asset_paths"]["score_image_assets_path"]
+            if old_base in legacy_base:
+                result["asset_paths"]["score_image_base"] = defaults["asset_paths"]["score_image_base"]
+            for key, filename in (("constant_header_compare", "header_compare.png"),
+                                  ("constant_header_single", "header_single.png")):
+                legacy_header = Path("static/assets/images/Chunithm/ConstantDisplay", filename).resolve()
+                if Path(old_paths.get(key) or "").resolve() == legacy_header:
+                    result["asset_paths"][key] = defaults["asset_paths"][key]
     return result
 
 

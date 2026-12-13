@@ -2,7 +2,7 @@ import os
 import time
 import shutil
 import random
-import traceback
+from utils.process_errors import user_error
 import streamlit as st
 from datetime import datetime
 from utils.PageUtils import read_global_config, write_global_config, get_game_type_text
@@ -155,7 +155,7 @@ def _render_maimai_metadata_mode(username, archive_name):
             f"可用条目：{status['usable_asset_count']}"
         )
     except VideoMetadataError as exc:
-        st.error(f"无法加载视频 metadata：{exc}")
+        st.error(f"无法加载视频 metadata：{user_error(exc)}")
     results, counts = resolve_maimai_video_sources(chart_list)
 
     st.session_state.video_source_results = results
@@ -322,7 +322,7 @@ def _render_maimai_metadata_mode(username, archive_name):
             st.session_state.video_sources_ready = True
             st.switch_page("st_pages/Confirm_Videos.py")
         except Exception as exc:
-            st.error(f"初始化 Bilibili 下载器失败：{exc}")
+            st.error(f"初始化 Bilibili 下载器失败：{user_error(exc)}")
 
 
 def _build_youtube_downloader(settings):
@@ -498,9 +498,7 @@ def _render_maimai_youtube_mode(username, archive_name):
                 st.success("YouTube 搜索完成，请进入下一步确认结果。")
             except Exception as exc:
                 st.session_state.search_completed = False
-                st.error(f"YouTube 搜索失败：{exc}")
-                with st.expander("错误详情"):
-                    st.code(traceback.format_exc())
+                st.error(f"YouTube 搜索失败：{user_error(exc)}")
     if st.session_state.get("search_completed"):
         if st.button("进入视频确认和下载", type="primary", use_container_width=True):
             st.switch_page("st_pages/Confirm_Videos.py")
@@ -910,7 +908,7 @@ if st.session_state.get('config_saved_step2', False):
                     # print(st.session_state.search_results)  # debug：打印搜索结果
                 except Exception as e:
                     st.session_state.search_completed = False
-                    error_msg = str(e)
+                    error_msg = user_error(e)
                     if "400" in error_msg or "Bad Request" in error_msg:
                         st.error(f"❌ 搜索过程中出现错误: HTTP Error 400: Bad Request,请尝试重新搜索")
                         st.warning("""
@@ -923,8 +921,6 @@ if st.session_state.get('config_saved_step2', False):
                         """)
                     else:
                         st.error(f"❌ 搜索过程中出现错误: {error_msg}, 请尝试重新搜索")
-                    with st.expander("详细错误信息"):
-                        st.code(traceback.format_exc())
     with col_search2:
         with st.container(border=True):
             st.warning("""

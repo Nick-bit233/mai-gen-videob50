@@ -9,9 +9,11 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from utils.app_version import APP_VERSION
+from utils.chunithm_logos import LOGO_DIR, LOGOS
 from utils.themes import DEFAULT_STYLES
 from utils.metadata_release import validate_charts
 from utils.video_metadata import validate_desktop_manifest
+from utils.regional_catalog import bundle_files
 
 
 def write_archive(target, entries):
@@ -42,7 +44,7 @@ def main():
         parser.error('Local release output must be within dist')
     output.mkdir(parents=True,exist_ok=True)
     listed=subprocess.check_output(['git','ls-files','--cached','-z'],cwd=ROOT).decode('utf-8').split('\0')
-    roots=('utils/','db_utils/','st_pages/','static/assets/','static/import_templates/','video_metadata/','md_res/','docs/','external_scripts/')
+    roots=('native/cuda/','utils/','db_utils/','st_pages/','static/assets/','static/import_templates/','video_metadata/','md_res/','docs/','external_scripts/')
     files={'st_app.py','README.md','LICENSE','requirements.txt','requirements-gpu.txt','global_config.yaml',
            'static/error_report_config.json','static/metadata_release_config.json','static/oauth_public_clients.json','scripts/runtime_bootstrap.py',
            'scripts/export_public_metadata_release.py'}
@@ -62,6 +64,7 @@ def main():
         application[f'music_metadata/{filename}']=source
         if game == 'maimai':
             chart_identities = validate_charts(payload)
+    application.update(bundle_files(ROOT))
     manifest = validate_desktop_manifest(json.loads((ROOT/'video_metadata/asset-manifest.json').read_text(encoding='utf-8')))
     if any((a['song_title'],a['artist'],a['chart_type'],a['difficulty']) not in chart_identities for a in manifest['assets']):
         raise ValueError('Bundled video manifest does not match the bundled maimai charts')
@@ -75,9 +78,16 @@ def main():
                     raise ValueError(f"Missing preset resource: {style['style_name']} / {key} / {value}")
     for name in ('st_app.py','static/error_report_config.json','static/metadata_release_config.json','static/oauth_public_clients.json',
                  'static/import_templates/maimai_custom_import.xlsx','static/import_templates/chunithm_custom_import.xlsx',
-                 'video_metadata/asset-manifest.json'):
+                 'video_metadata/asset-manifest.json', 'native/cuda/windows-x64/render.exe',
+                 'native/cuda/README.md', 'native/cuda/compose.cu', 'native/cuda/render.cpp',
+                 'native/cuda/build.py', 'native/cuda/build_ffmpeg.sh',
+                 'native/cuda/licenses/FFmpeg-LGPL-2.1.txt', 'native/cuda/licenses/nv-codec-headers.txt'):
         if name not in application:
             raise ValueError(f'Required application resource is not included: {name}')
+    for filename in LOGOS.values():
+        name = (LOGO_DIR / filename).as_posix()
+        if name not in application:
+            raise ValueError(f'Missing CHUNITHM version logo: {name}')
     for level in range(5):
         name = f'static/assets/images/Chunithm/Frames/{level}.png'
         if name not in application:

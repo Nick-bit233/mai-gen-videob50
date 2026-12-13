@@ -1,7 +1,6 @@
 from copy import deepcopy
 import time
 import random
-import traceback
 import os
 import streamlit as st
 from typing import Dict, List, Optional
@@ -9,6 +8,8 @@ from datetime import datetime
 from utils.PageUtils import escape_markdown_text, read_global_config, get_game_type_text
 from utils.WebAgentUtils import get_keyword
 from utils.video_download import download_one_video
+from utils.diagnostics import begin_report
+from utils.process_errors import user_error
 from utils.video_confirmation import (
     is_chart_video_matched,
     prioritize_unmatched_charts,
@@ -139,7 +140,6 @@ def st_download_video(placeholder, dl_instance, G_config, charts_data, force_red
             )
             if summary["failed"]:
                 st.error("仍有视频未成功准备，修正失败项后才能进入下一步。")
-                st.dataframe(summary["failed"], hide_index=True, width="stretch")
             else:
                 st.success("下载完成！请点击下一步按钮核对视频素材的详细信息。")
             return summary
@@ -154,7 +154,7 @@ def change_video_page(cur_chart_data, cur_p_index):
     try:
         page_info = dl_instance.get_video_pages(cur_chart_data['video_info_match']['id'])
     except Exception as exc:
-        st.error(f"读取分P信息失败：{exc}")
+        st.error(f"读取分P信息失败：{user_error(exc)}")
         return
     if not isinstance(page_info, list) or not page_info:
         st.warning("没有读取到可选的分P信息。")
@@ -208,7 +208,7 @@ def _render_editor_contents(placeholder, charts_data: Dict, current_index: int, 
                 try:
                     page_info = dl_instance.get_video_pages(id)
                 except Exception as exc:
-                    page_info_empty.warning(f"读取分P详情失败：{exc}")
+                    page_info_empty.warning(f"读取分P详情失败：{user_error(exc)}")
                     return
                 p_index = video_info['p_index']
                 if not page_info or p_index >= len(page_info):
@@ -345,7 +345,7 @@ def _render_editor_contents(placeholder, charts_data: Dict, current_index: int, 
                 try:
                     default_metadata = resolve_maimai_video(song)
                 except VideoMetadataError as exc:
-                    st.warning(f"无法读取 Metadata 默认值：{exc}")
+                    st.warning(f"无法读取 Metadata 默认值：{user_error(exc)}")
                 if st.button(
                     "恢复 Metadata 默认值",
                     key=f"restore_metadata_{c_id}",
@@ -443,11 +443,9 @@ def _render_editor_contents(placeholder, charts_data: Dict, current_index: int, 
                         st.caption("已作为本次会话选择使用；原平台数据库记录保持不变。")
                     st.rerun()
                 except (VideoMetadataError, ValueError) as exc:
-                    st.error(str(exc))
+                    st.error(user_error(exc))
                 except Exception as exc:
-                    st.error(f"获取视频信息失败：{exc}")
-                    with st.expander("详细错误信息"):
-                        st.code(traceback.format_exc())
+                    st.error(f"获取视频信息失败：{user_error(exc)}")
 
 
 def update_editor(placeholder, charts_data: Dict, current_index: int, dl_instance=None):
@@ -667,6 +665,7 @@ def render_download_controls(unmatched_count: int):
             st.session_state.download_completed = False
             st.session_state.pop('video_download_summary', None)
             try:
+                report = begin_report('谱面视频下载')
                 summary = st_download_video(
                     download_info_placeholder,
                     dl_instance,
@@ -674,19 +673,24 @@ def render_download_controls(unmatched_count: int):
                     to_edit_chart_data,
                     force_redownload=force_redownload,
                 )
+                summary['report_id'] = report.report_id
                 st.session_state.video_download_summary = summary
                 st.session_state.download_completed = not summary['failed']
             except Exception as exc:
                 st.session_state.download_completed = False
-                st.error(f"下载过程中出现错误: {exc}, 请尝试重新下载")
-                st.error(f"详细错误信息: {traceback.format_exc()}")
+                st.error(f"下载任务中止。{user_error(exc)}")
 
         failed_downloads = st.session_state.get(
             'video_download_summary', {}
         ).get('failed', [])
         if failed_downloads:
             failed_chart_ids = [item['chart_id'] for item in failed_downloads]
-            st.error(f"仍有 {len(failed_chart_ids)} 个失败项，不能进入下一步。")
+            # Do not replace the batch report with a new page_error on every rerun.
+            st.warning(f"仍有 {len(failed_chart_ids)} 个失败项，不能进入下一步。")
+            if report_id := st.session_state.video_download_summary.get("report_id"):
+                st.session_state.last_diagnostic_report = report_id
+                st.caption(f"诊断编号 {report_id}。可在“错误报告与硬件检查”查看本次下载记录。")
+            st.dataframe(failed_downloads, hide_index=True, width="stretch")
             if st.button("定位到第一个失败项", key="locate_first_failed_download"):
                 for index, chart in enumerate(to_edit_chart_data):
                     if chart['chart_id'] == failed_chart_ids[0]:

@@ -1,5 +1,6 @@
 from pathlib import Path
 from uuid import uuid4
+from PIL import Image
 from utils.style_config import write_style, CONSTANT_MODES, constant_mode
 import streamlit as st
 import os
@@ -32,6 +33,7 @@ def st_generate_b50_images(placeholder, user_id, archive_id, save_paths):
     batch_dir = Path(save_paths['image_dir']) / f"batch-{uuid4().hex}"
     batch_dir.mkdir(parents=True)
     pending_updates = []
+    missing_jackets = []
     
     with placeholder.container(border=True):
         pb = st.progress(0, text=f"正在生成成绩背景图片...")
@@ -39,6 +41,13 @@ def st_generate_b50_images(placeholder, user_id, archive_id, save_paths):
             chart_id = record_detail['chart_id']
             pb.progress((index + 1) / len(records), text=f"正在生成成绩背景图片({index + 1}/{len(records)})")
             record_for_gene_image = deepcopy(record_detail)
+            if game_type == "maimai" and record_for_gene_image.get("jacket") is None:
+                missing_jackets.append(record_for_gene_image.get("title", "未知曲目"))
+                fallback = Path(style_config["asset_paths"]["score_image_assets_path"]) / "Jackets/UI_Jacket_000000.png"
+                if not fallback.is_file():
+                    fallback = Path("static/assets/images/Jackets/UI_Jacket_000000.png")
+                with Image.open(fallback) as image:
+                    record_for_gene_image["jacket"] = image.convert("RGBA")
             clip_name = record_for_gene_image['clip_name']
             # 标题名称与配置文件中的clip_name一致
             if "_" in clip_name:
@@ -70,6 +79,8 @@ def st_generate_b50_images(placeholder, user_id, archive_id, save_paths):
             else:
                 pending_updates.append((chart_id, {'achievement_image_path': image_save_path}))
         db_handler.update_image_configs_batch(archive_id, pending_updates)
+        if missing_jackets:
+            st.warning("以下曲目的曲绘未能取得，已使用默认封面：" + "、".join(dict.fromkeys(missing_jackets)))
 
 
 
@@ -176,7 +187,7 @@ if archive_id:
             index=list(CONSTANT_MODES).index(constant_mode(image_style)),
             format_func=CONSTANT_MODES.get, horizontal=True,
             key=mode_key)
-        st.caption("国服／最新只显示该版本定数；缺失显示 --。等级标识同步变化，Rating 和排序不变。切换后请重新生成图片。")
+        st.caption("“存档定数”显示当前定数，含手动修改。区服图标优先匹配存档记录的版本。旧存档的区服定数参考本地曲库，缺失显示 --。切换后请重新生成图片。")
         if selected_mode != constant_mode(image_style):
             image_style['options']['chunithm_constant_display'] = selected_mode
             write_style(G_type, image_style)

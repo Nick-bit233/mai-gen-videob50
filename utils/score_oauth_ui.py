@@ -2,7 +2,9 @@
 import streamlit as st
 
 from utils.score_oauth import OAuthError, load_public_config, start_oauth
-from utils.score_selection import select_scores
+from utils.score_selection import build_oauth_archive
+from utils.score_import_ui import render_archive_preview, select_region
+from utils import regional_catalog
 
 
 @st.fragment(run_every=1)
@@ -26,9 +28,22 @@ def render_score_oauth(provider, game_type, username, save_archive):
     if flow and (flow.owner != username or flow.game_type != game_type):
         flow.cancel()
         st.session_state.pop(key, None)
+        st.session_state.pop(key+"_preview", None)
         st.session_state.pop(f"{key}_selection", None)
         flow = None
     st.caption("先授权读取全部成绩，再选择分表。用户名仅用于本地存档管理。")
+    try:
+        catalog = regional_catalog.load_catalog(game_type)
+    except regional_catalog.CatalogError:
+        catalog = None
+    region = select_region(f"{key}_{game_type}_region", "cn" if catalog else "provider", provider=True)
+    if region == "provider":
+        st.caption("保存查分器给出的定数和单曲 Rating，沿用查分器分组。")
+    else:
+        if catalog is None:
+            st.warning("尚无可用的三服曲库，请从首页更新后再进行区域换算。")
+        else:
+            st.caption(f"目标版本：{catalog.versions[region]}。换算使用本次授权取得的成绩。")
     try:
         default_id, default_port = load_public_config(provider)
     except OAuthError as exc:
@@ -68,22 +83,24 @@ def render_score_oauth(provider, game_type, username, save_archive):
                     format_func=lambda value: "AP B50（AP/AP+，最多 50 谱）" if value == "apb50" else "B50（默认）")
     st.caption("B50：旧曲 35 + 新曲 15。AP B50：跨版本选取 AP/AP+，按单曲 Rating 排序，最多 50 谱。"
                if game_type == "maimai" else "中二节奏：旧曲 B30 + 新曲 N20。")
+    preview_key = key + "_preview"
+    signature = (id(snapshot), username, game_type, mode, region)
     try:
-        rows = select_scores(snapshot, mode)
-        st.write(f"当前筛选：{len(rows)} 个谱面。")
-        st.dataframe([{"抬头": row["clip_title_name"], "曲名": row.get("title", row.get("song_name")),
-                       "难度": row.get("level_index"), "定数": row.get("ds"),
-                       "成绩": row.get("achievements", row.get("score")),
-                       "AP/FC": row.get("fc", row.get("full_combo")),
-                       "Rating": row.get("ra", row.get("dx_rating", row.get("rating")))} for row in rows],
-                      hide_index=True, use_container_width=True)
+        cached = st.session_state.get(preview_key)
+        if cached is None or cached[0] != signature:
+            archive = build_oauth_archive(snapshot, username, mode, region=region, catalog=catalog)
+            st.session_state[preview_key] = (signature, archive)
+        else:
+            archive = cached[1]
+        render_archive_preview(archive)
         if st.button("将所选分表保存为新存档", key=f"{key}_save", type="primary"):
             save_archive(username, source=provider, params={"type": game_type, "selection": mode,
-                                                         "oauth_snapshot": snapshot})
-    except OAuthError as exc:
+                         "region": region, "oauth_snapshot": snapshot, "prepared_archive": archive})
+    except (ValueError, OSError) as exc:
         st.warning(str(exc))
     if st.button("重新授权 / 切换查分器账号", key=f"{key}_reset"):
         flow.cancel()
         st.session_state.pop(key, None)
+        st.session_state.pop(key+"_preview", None)
         st.session_state.pop(f"{key}_selection", None)
         st.rerun()

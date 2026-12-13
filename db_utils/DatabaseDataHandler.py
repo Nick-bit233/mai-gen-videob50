@@ -1,6 +1,8 @@
-from utils.chunithm_display import archive_constants
+from utils.chunithm_display import archive_constants, saved_constants
 from typing import Dict, List, Optional, Tuple, Any, Union
 from db_utils.DatabaseManager import DatabaseManager
+from db_utils.record_constants import CONSTANT_COLUMNS
+from db_utils.record_transaction import save_archive_records
 from utils.DataUtils import query_songs_metadata, format_record_tag, get_valid_time_range, get_level_value_from_chart_meta
 from utils.AssetManager import AssetManager
 import os
@@ -40,33 +42,18 @@ class DatabaseDataHandler:
         """Create a new save archive and optionally populate it with initial records."""
         user_id = self.set_current_user(username)
         
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         archive_name = f"{username}_{game_type}_{sub_type}_{timestamp}"
         
-        archive_id = self.db.create_archive(
-            user_id=user_id,
-            archive_name=archive_name,
-            game_type=game_type,
-            sub_type=sub_type,
-            rating_mai=rating_mai,
-            rating_chu=rating_chu,
-            game_version=game_version
-        )
-        
-        self.current_archive_id = archive_id
-
-        if initial_records:
-            try:
-                self.update_archive_records(username, initial_records, archive_name)
-                print(f"成功保存 {len(initial_records)} 条记录到存档 {archive_name}")
-            except Exception as e:
-                print(f"错误: 保存记录到存档时失败: {e}")
-                import traceback
-                traceback.print_exc()
-                # 不抛出异常，让存档创建成功，但记录可能未保存
+        archive = dict(user_id=user_id, archive_name=archive_name, game_type=game_type,
+                       sub_type=sub_type, rating_mai=rating_mai, rating_chu=rating_chu,
+                       game_version=game_version)
+        if initial_records is not None:
+            archive_id = save_archive_records(self.db, None, initial_records, new_archive=archive)
+            self._prefetch_jackets(initial_records)
         else:
-            print(f"警告: initial_records 为空，存档 {archive_name} 将不包含任何记录")
-
+            archive_id = self.db.create_archive(**archive)
+        self.current_archive_id = archive_id
         return archive_id, archive_name
     
     def load_save_archive(self, username: str, archive_name: str = None) -> Optional[int]:
@@ -186,26 +173,32 @@ class DatabaseDataHandler:
         - Preserves configurations for existing charts.
         
         Chart uniqueness is defined by (game_type, song_id, chart_type, level_index).
-        Manual override mode uses unique song_id suffix (e.g., "_manual_<archive_id>_<record_idx>")
-        to create isolated chart entries.
+        Imported and manually edited constants are stored on each record, independently of the shared chart.
         """
         archive_id = self.load_save_archive(username, archive_name)
         if not archive_id:
             raise ValueError(f"Archive '{archive_name}' not found for user '{username}'")
 
-        from db_utils.record_transaction import save_archive_records
         save_archive_records(self.db, archive_id, new_records_data)
+        self._prefetch_jackets(new_records_data)
+        return archive_id
+
+    @staticmethod
+    def _prefetch_jackets(new_records_data):
         # Official records keep existing jacket prefetching. Excel custom records
         # retain their explicitly imported jackets and never start this prefetch.
         download_tasks = [
             {'game_type': r['chart_data'].get('game_type', 'maimai'),
-             'title': r['chart_data'].get('song_name'), 'artist': r['chart_data'].get('artist')}
+             'title': r['chart_data'].get('song_name'), 'artist': r['chart_data'].get('artist'),
+             'stable_song_id': r.get('stable_song_id')}
             for r in new_records_data
             if not str(r.get('chart_data', {}).get('song_id', '')).startswith('custom_excel_')
         ]
         if download_tasks:
-            AssetManager.start_background_download(download_tasks)
-        return archive_id
+            try:
+                AssetManager.start_background_download(download_tasks)
+            except Exception as exc:
+                print(f'存档已保存，曲绘预取失败：{exc}')
 
     def copy_archive(self, username: str, source_archive_name: str) -> Optional[Tuple[int, str]]:
         """Create a new archive by copying an existing one, including records and configurations."""
@@ -228,7 +221,7 @@ class DatabaseDataHandler:
         )
         
         # Get all records and their associated data from the source archive
-        source_records = self.db.get_records_with_extented_data(source_archive_id)
+        source_records = self.db.get_records_with_extented_data(source_archive_id, retrieve_raw_data=True)
         
         with self.db.get_connection() as conn:
             for record in source_records:
@@ -243,7 +236,8 @@ class DatabaseDataHandler:
                     'chuni_rating': record['chuni_rating'],
                     'play_count': record['play_count'],
                     'clip_title_name': record['clip_title_name'],
-                    'raw_data': record['raw_data']
+                    'raw_data': record['raw_data'],
+                    **{key: record.get(key) for key in CONSTANT_COLUMNS}
                 }
                 # Add the record to the new archive
                 self.db.add_record(new_archive_id, record['chart_id'], record_copy_data)
@@ -329,7 +323,8 @@ class DatabaseDataHandler:
                 # Use AssetManager to get image - 优先使用自定义曲绘
                 jacket_image = AssetManager.get_jacket_image(
                     game_type, title, artist, 
-                    archive_id=archive_id, chart_id=chart_id
+                    archive_id=archive_id, chart_id=chart_id, required=True,
+                    stable_song_id=record.get('stable_song_id')
                 )
                 reformat_data = {
                     'chart_id': chart_id,
@@ -357,8 +352,11 @@ class DatabaseDataHandler:
                 level_index = record.get('level_index', 0)
                 song_id = record.get('song_id', '')
                 
-                constants = archive_constants(
-                    query_songs_metadata(game_type, title, artist), level_index, record.get('difficulty'))
+                if record.get('constant_source') or record.get('constant_region') or record.get('manual_constant') is not None:
+                    constants = saved_constants(record)
+                else:
+                    constants = archive_constants(query_songs_metadata(game_type, title, artist), level_index, record.get('difficulty'))
+                    constants['ds'] = record.get('difficulty')
                 reformat_data = {
                     'chart_id': record.get('chart_id'),
                     'song_id': song_id,
@@ -406,7 +404,8 @@ class DatabaseDataHandler:
                 # Use AssetManager to get image - 优先使用自定义曲绘
                 jacket_image = AssetManager.get_jacket_image(
                     game_type, title, artist, 
-                    archive_id=archive_id, chart_id=chart_id
+                    archive_id=archive_id, chart_id=chart_id, required=False,
+                    stable_song_id=record.get('stable_song_id')
                 )
                 reformat_data = {
                     'chart_id': record['chart_id'],
@@ -434,8 +433,11 @@ class DatabaseDataHandler:
                 level_index = record.get('level_index', 0)
                 song_id = record.get('song_id', '')
                 
-                constants = archive_constants(
-                    query_songs_metadata(game_type, title, artist), level_index, record.get('difficulty'))
+                if record.get('constant_source') or record.get('constant_region') or record.get('manual_constant') is not None:
+                    constants = saved_constants(record)
+                else:
+                    constants = archive_constants(query_songs_metadata(game_type, title, artist), level_index, record.get('difficulty'))
+                    constants['ds'] = record.get('difficulty')
                 reformat_data = {
                     'chart_id': record.get('chart_id'),
                     'song_id': song_id,

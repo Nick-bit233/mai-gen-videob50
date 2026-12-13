@@ -31,7 +31,8 @@ def fetch_user_gamedata(raw_file_path, username, params, source="fish") -> dict:
         raise OAuthError("请先通过 OAuth 授权并获取全部成绩。")
     if snapshot.game_type != params.get("type", "maimai"):
         raise OAuthError("授权成绩的游戏类型不匹配，请重新授权。")
-    archive = build_oauth_archive(snapshot, username, params.get("selection", "b50"))
+    archive = params.get("prepared_archive") or build_oauth_archive(
+        snapshot, username, params.get("selection", "b50"), region=params.get("region", "provider"))
     # Only score data is cached; OAuth codes, state, and tokens are never persisted.
     with open(raw_file_path, "w", encoding="utf-8") as f:
         json.dump(snapshot.payload, f, ensure_ascii=False, indent=4)
@@ -327,6 +328,11 @@ def unify_user_gamedata(raw_file_path, username, params, source="mgbl") -> dict:
         Generated archive data.
     """
     data_input = params.get("data_input", None)
+    if params.get("region") in ("cn", "jp", "intl"):
+        archive = params.get("prepared_archive") or prepare_file_archive(username, params, source)
+        with open(raw_file_path, "w", encoding="utf-8") as f:
+            f.write(data_input)
+        return archive
     if not data_input:
         print("Error: 读取用户输入的文本数据时发生错误，文本框可能为空？")
     
@@ -371,3 +377,19 @@ def unify_user_gamedata(raw_file_path, username, params, source="mgbl") -> dict:
     
     else:
         raise ValueError(f"Invalid source {source} for unifying user game data input")
+
+
+def prepare_file_archive(username, params, source, *, catalog=None):
+    from utils.regional_scores import file_entries, archive_from_scores
+    game = params["type"]
+    if catalog is None:
+        from utils.regional_catalog import load_catalog
+        catalog = load_catalog(game)
+    filters = params.get("filter", {})
+    entries = file_entries(source, params["data_input"], params.get("query", "all"))
+    try:
+        return archive_from_scores(entries, game, username, catalog, params["region"],
+                                   split=filters.get("split", True), tag=filters.get("tag", ""),
+                                   keep_floor=filters.get("keep_floor", False))
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ValueError(f"成绩文件字段与所选格式不匹配：{source}。") from exc

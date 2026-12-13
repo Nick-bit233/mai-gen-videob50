@@ -65,6 +65,17 @@ CREATE TABLE IF NOT EXISTS records (
     play_count INTEGER DEFAULT 0, -- Number of times played, 0 means unknown
     clip_title_name TEXT, -- Custom title for the background text in video
     raw_data TEXT,    -- JSON for any other raw data from source
+    constant_region TEXT,
+    constant_source TEXT,
+    constant_version TEXT,
+    catalog_revision TEXT,
+    stable_song_id TEXT,
+    imported_constant TEXT,
+    manual_constant TEXT,
+    constant_cn REAL,
+    constant_jp REAL,
+    constant_cn_version TEXT,
+    constant_jp_version TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (archive_id) REFERENCES archives(id) ON DELETE CASCADE,

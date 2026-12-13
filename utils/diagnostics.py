@@ -23,6 +23,7 @@ import shutil
 import requests
 
 from utils.app_version import APP_VERSION
+from utils.process_errors import is_technical_output, process_failure, user_error
 
 _active: ContextVar[DiagnosticReport | None] = ContextVar("diagnostic_report", default=None)
 _scope = ContextVar("diagnostic_scope_settings", default=("操作", None))
@@ -146,7 +147,7 @@ class DiagnosticReport:
         with self.lock:
             name = f"exception-{len(self.manifest['events']):04d}.txt"
             (self.directory / name).write_text(
-                "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)), encoding="utf-8")
+                redact_text("".join(traceback.format_exception(type(exc), exc, exc.__traceback__))), encoding="utf-8")
             self.manifest["events"].append({"name": "exception", "stage": stage,
                                             "file": name, "category": classify_error(str(exc))})
             self.save()
@@ -168,6 +169,10 @@ class ProcessAttempt:
             self.stderr = (report.directory / self.item["stderr"]).open("wb")
             report.save()
 
+    def failure(self, error=None):
+        """Call after finish(), including for streaming encoders."""
+        return process_failure(self.item["stage"], self.item.get("returncode"), self.evidence, error)
+
     def finish(self, code=None, error=None):
         if self.finished:
             return
@@ -178,13 +183,16 @@ class ProcessAttempt:
         # Classify from the beginning as well as the end; never truncate saved evidence.
         with (self.report.directory / self.item["stderr"]).open("rb") as stream:
             beginning = stream.read(65536).decode("utf-8", errors="replace")
+        self.evidence = beginning + "\n" + stderr if code or error else ""
         with self.report.lock:
             self.item.update(status="success" if code == 0 and error is None else "failed",
                              returncode=code, returncode_hex=f"0x{code & 0xffffffff:08X}" if code is not None else None,
                              duration_seconds=time.perf_counter() - self.started,
                              category=classify_error(beginning + stderr + str(error or "")))
+            if self.item["status"] == "failed":
+                self.item["reason"] = str(self.failure(error))
             if error is not None:
-                self.item["exception"] = str(error)
+                self.item["exception"] = redact_text(str(error))
                 self.report.exception(error, self.item["stage"])
             self.report.save()
 
@@ -222,10 +230,13 @@ def install_streamlit_error_capture():
     original = st.error
     def error(body, *args, **kwargs):
         if _ui_enabled.get():
+            exc = sys.exc_info()[1]
+            if is_technical_output(body):
+                body = user_error(exc if exc is not None else RuntimeError(body))
             try:
                 report = current_report()
-                report.note('page_error', str(body))
-                if exc := sys.exc_info()[1]:
+                report.note('page_error', redact_text(str(body)))
+                if exc is not None:
                     report.exception(exc, '页面错误')
                 st.session_state['last_diagnostic_report'] = report.report_id
             except OSError:
@@ -249,14 +260,16 @@ def capture_exception(exc, stage=None):
     return report
 
 
-def execute(cmd, stage, *, timeout=None, check=True):
+def execute(cmd, stage, *, timeout=None, check=True, cwd=None):
     report = current_report()
     attempt = report.attempt(cmd, stage)
     try:
         process = subprocess.run([str(v) for v in cmd], stdout=attempt.stdout,
-                                 stderr=attempt.stderr, timeout=timeout)
+                                 stderr=attempt.stderr, timeout=timeout, cwd=cwd)
     except Exception as exc:
         attempt.finish(error=exc)
+        if isinstance(exc, (OSError, subprocess.SubprocessError)):
+            exc.media_stage = stage
         raise
     attempt.finish(process.returncode)
     stdout_path = report.directory / attempt.item["stdout"]
@@ -266,11 +279,11 @@ def execute(cmd, stage, *, timeout=None, check=True):
     stderr = _tail(report.directory / attempt.item["stderr"])
     result = subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
     if check and process.returncode:
-        raise RuntimeError(f"{stage} 失败，返回码 {process.returncode}: {stderr[-2000:]}\n诊断编号: {report.report_id}")
+        raise attempt.failure()
     return result
 
 
-_SECRETS = re.compile(r'''(?i)(["']?(?:authorization|proxy-authorization|cookie|set-cookie|(?:access[_-]?)?token|access[_-]?key(?:[_-]?secret|[_-]?id)?|password|secret|signature)["']?\s*[=:]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;]+)''')
+_SECRETS = re.compile(r'''(?i)(["']?(?:authorization|proxy-authorization|cookie|set-cookie|(?:access[_-]?)?token|access[_-]?key(?:[_-]?secret|[_-]?id)?|password|secret|signature|sessdata|bili_jct|buvid[34]|dedeuserid|ac_time_value|upsig|hdnts)["']?\s*[=:]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;]+)''')
 
 
 def redact_text(text: str, extra_paths=()) -> str:
@@ -294,7 +307,7 @@ def package_report(directory: Path | str) -> bytes:
         command = attempt.get('command', [])
         candidates = ([command[-1]] if command else []) + [command[i+1] for i,v in enumerate(command[:-1]) if v == '-i']
         for candidate in candidates:
-            if Path(candidate).is_absolute() and candidate not in paths:
+            if not candidate.startswith(("-", "http://", "https://")) and Path(candidate).is_absolute() and candidate not in paths:
                 paths.append(candidate)
     aliases = [(path, f"<FILE_{index:04d}>") for index, path in enumerate(paths)]
     data = io.BytesIO()
