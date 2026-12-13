@@ -138,7 +138,7 @@ saved_backend = G_config.get('TAICHI_BACKEND', 'auto')
 taichi_backend = saved_backend
 with st.container(border=True):
     if mode_str == "生成完整视频":
-        names = {"cpu": "CPU（常规）", "taichi": "Taichi GPU（逐段合成）", "native": "NVIDIA 零拷贝（实验性）"}
+        names = {"cpu": "CPU（常规，最稳定）", "taichi": "Taichi GPU（逐段合成）", "native": "NVIDIA GPU（实验性，速度最快，推荐）"}
         modes = ["cpu"] + (["taichi"] if has_taichi else []) + (["native"] if native_full else [])
         default = "taichi" if _gpu_accel and has_taichi else "cpu"
         if _gpu_accel and native_full and G_config.get('USE_EXPERIMENTAL_NATIVE_CUDA', False):
@@ -146,18 +146,16 @@ with st.container(border=True):
         mode = st.radio("完整视频渲染方式", modes, index=modes.index(default), format_func=names.get)
         gpu_accel = mode != "cpu"
         native_enabled = mode == "native"
-        if not native_full:
-            st.caption("实验性 NVIDIA 模式适用于 Windows x64、NVIDIA 驱动和 maimai 静态曲目背景。")
     else:
         gpu_accel = st.checkbox("启用 Taichi GPU 片段渲染", value=_gpu_accel and has_taichi, disabled=not has_taichi)
     if native_enabled:
         taichi_backend = "auto"
         st.warning("实验性导出可能失败。显卡和驱动须支持素材硬解及 H.264 硬编。驱动、显存或素材不兼容时，"
-                   "会自动重新用 CPU 导出，耗时可能明显增加。使用预编译程序无需安装 CUDA Toolkit。")
+                   "会自动重新用 CPU 导出，耗时可能略有增加。")
         nvenc_preset = st.selectbox("零拷贝导出的 NVENC 编码预设", ["p4", "p1"],
             index=1 if nvenc_preset == "p1" else 0,
             format_func=lambda preset: "P4（均衡）" if preset == "p4" else "P1（速度优先）")
-        st.caption("支持 8 位 4:2:0 的 H.264、HEVC、VP9 和 AV1，实际硬解能力取决于显卡。已有编号片段时优先复用；勾选强制重新生成可直接从素材导出。")
+        st.caption("支持 8 位 4:2:0 的 H.264、HEVC、VP9 和 AV1。")
     elif gpu_accel:
         backend_options = ['auto', 'metal', 'vulkan'] if platform.system() == 'Darwin' else ['auto', 'cuda', 'vulkan']
         taichi_backend = st.selectbox('GPU 后端', backend_options,

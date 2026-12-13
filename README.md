@@ -14,16 +14,21 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 ## 更新速览
 
-`v1.3.0` 候选版本
+`v1.3.0` 重要版本更新
 
-- Bilibili 谱面视频支持分段下载、自动跟随跳转和切换备用地址。下载后会检查音视频轨道与时长，失败时保留已有缓存。
-- 下载和合成失败时，页面显示失败阶段及已知原因。请保留诊断编号，在“错误报告与硬件检查”页面查看、下载或手动提交报告。
+新增功能：
+- 全面支持三服定数对齐：导入查分时可选自动匹配国服、日服或国际服定数。您也可以后续在编辑页手动修改任意曲目的定数信息。
+- 感谢[Swan416ya](https://github.com/Swan416ya)贡献的CHUNITHM MATE完整风格素材，现在切换至MATE风格将生成更好的成绩背景图。
 
-- 查分时可选国服、日服或国际服定数。导入预览显示曲库版本、定数来源和无法参与排名的谱面。存档保留导入时的定数，可在编辑页手动修改并恢复。
-- mbvgen 每周更新三服曲库。首页可检查更新，分发包内置完整快照。曲绘优先使用自定义图片和本地缓存，再尝试阿里云 OSS 镜像及原始来源。
-- CHUNITHM MATE 使用独立成绩面板、定数字样与十档 Rating 配色。升级后请重新生成中二成绩图片。
-- CPU 完整导出缓存成绩图与评论图层，减少逐帧合成开销（#129）。
-- Windows NVIDIA 新增可选的实验性完整导出（#130）。支持的 maimai 存档可用 NVDEC、CUDA 和 NVENC 直接生成视频。驱动或素材不兼容时会显示原因，自动改用较慢的 CPU 导出。
+功能优化：
+- 感谢[meownifold](https://github.com/meownifold)贡献的视频渲染加速功能：
+    - 现在默认 CPU 完整导出将缓存成绩图与评论图层，合成速度显著提高，大多数场景可提速至30分钟以内。
+    - 新增NVIDIA GPU实验性完整导出，在视频原素材和GPU驱动支持NVIDIA NVDEC编码的情况下，可进一步加速完整视频合成，最快可缩短至10分钟以内。
+- 优化 Bilibili 谱面视频的下载问题：支持分段下载、自动跟随跳转和切换备用地址。
+- 优化曲绘图像的获取问题。
+
+UX优化：
+- 下载和合成失败时，页面显示失败阶段及已知原因。请在“错误报告与硬件检查”页面提交对应的错误报告以供我们诊断。
 
 `v1.2.8` 更新
 
@@ -49,15 +54,6 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 - ✨ **maimai 默认视频源启用数据库 Metadata**：现在maimai模式下，不再要求登录或配置 Bilibili 搜索，对于所有Master/Re:Master谱面和所有11+以上的Expert谱面可自动查找匹配视频链接，此功能可避免因登录失败或搜索错误而产生的视频寻找困难问题。YouTube 搜索和中二模式暂未支持数据库 Metadata，仍然保持旧版方案。
 - 🛠️ **手动修正和覆盖**：如果数据源存在错误，或需要自定义非数据源覆盖的谱面，仍然可直接填写 BV/链接与分P来指定；覆盖已有缓存时先下载临时文件，成功后才替换旧文件。
 - 🛠️ 若干bilibili api和GPU视频生成模式的问题修复。我们已经注意到上游bilibili api自2026年6月后不再维护，后续会将重心逐步从流媒体搜索转向可维护的元数据开发，减少对爬虫商业api的依赖。
-
-`v1.2.4` 开发版本更新
-
-以下小补丁来自@[奕凌Yelon](https://github.com/YelonNotXTD)
-
-- ✨ **新增数据源**: 现在可以读取MuNET导出的JSON作为B50数据源了！但由于元数据完整度受限和[Dxrating](https://github.com/gekichumai/dxrating)的bug修复，我们依旧建议MuNET玩家使用DXrating网站作为中转导入成绩。
-- ✨ B50平替地板: 在一些国际服/日服数据导入方式中，现在可以保留多个与B35/B15地板同分的成绩。
-- 🛠️ 修复了在特定导入模式下，B50筛选条件不生效的bug；
-- 🛠️ 移除了maimai booklet导入方式的支持。
 
 ---
 
@@ -104,11 +100,11 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 国服专属的查分器导入
 
-- [x] [水鱼查分器](https://www.diving-fish.com/maimaidx/prober/)：OAuth 授权获取全部成绩，再筛选分表。查分器开启成绩掩码时仍会影响返回成绩。
+- [x] [水鱼查分器](https://www.diving-fish.com/maimaidx/prober/)：OAuth 授权获取全部成绩。
 
-- [x] [落雪查分器](https://maimai.lxns.net/)：OAuth 授权获取全部成绩，再筛选分表。
+- [x] [落雪查分器](https://maimai.lxns.net/)：OAuth 授权获取全部成绩。
 
-1.2.8 舞萌默认筛选 **B50（旧曲 35 + 新曲 15）**，可选 **AP B50（AP/AP+，跨版本最多前 50 谱）**。用户名仅用于管理本地存档，不再支持用户名、好友码、个人 Token 查分。应用登记、配置和使用步骤见 [OAuth 导入说明](docs/OAuthGuide.md)。两家公开客户端已配置，舞萌真实账号授权与成绩读取已于 2026-10-20 验证通过。
+1.2.8 舞萌默认筛选 **B50（旧曲 35 + 新曲 15）**，可选 **AP B50（AP/AP+，跨版本最多前 50 谱）**。用户名仅用于管理本地存档，不再支持用户名、好友码、个人 Token 查分。应用登记、配置和使用步骤见 [OAuth 导入说明](docs/OAuthGuide.md)。
 
 以下为国际服/日服的数据导入，需要额外操作或借助其他工具。您可以在创建存档的页面或[点此查看国际服/日服数据获取插件使用教程](docs/DataImportGuide.md)）
 
@@ -120,7 +116,7 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
 以下为非官方游玩渠道的数据导入。
 
-- [x] MuNET导出的成绩数据JSON（有没有好心观众提供一个网站？）
+- [x] MuNET导出的成绩数据JSON
 
 ### 已实现特性
 
@@ -306,7 +302,7 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 
     如果未启用 GPU 加速，本工具的性能瓶颈主要是 CPU 性能。建议在 `global_config.yaml` 中设置 `USE_GPU_ACCEL: true` 或在「合成完整视频」页面勾选 GPU 加速以显著提升渲染速度。
     
-    如果您的设备不支持 GPU 加速，该时间可能会延长到3小时甚至以上，请考虑缩减视频时长，或降低视频分辨率（不推荐，可能需要手动调整字号以防止文字错位）
+    如果您的设备不支持 GPU 加速，则仅能使用CPU渲染，具体时间将取决于您的CPU性能。如用时过长，请考虑缩减视频时长，或降低视频分辨率（不推荐，可能需要手动调整字号以防止文字错位）
 
 - Q：视频生成过程中中断，并提示无法读取某视频文件
 
@@ -387,8 +383,6 @@ Auto search and generate your best videos of MaimaiDX / Chunithm
 - 中二视频渲染改进分支，由[〖天蓝〗](https://github.com/MetallicAllex)制作，您仍然可以使用此分支以获得由其开发的特色功能，查看[这里](https://github.com/MetallicAllex/chu-gen-videob30/tree/get_userdata_FC)
 
 - [Tomsens Nanser](https://space.bilibili.com/255845314) 提供图片生成素材模板以及代码实现
-
-- [bilibili-api](https://github.com/Nemo2011/bilibili-api)
 
 # Credits
 
