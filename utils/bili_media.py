@@ -11,6 +11,8 @@ from utils.diagnostics import current_report, execute
 from utils.process_errors import ProcessFailure
 
 CHUNK_SIZE = 4 * 1024 * 1024
+MIN_BYTES_PER_SECOND = 100_000
+SLOW_SECONDS = 10
 MP4_BOX_TYPES = (b'ftyp', b'styp', b'moov', b'free', b'sidx', b'mdat', b'moof')
 
 
@@ -128,8 +130,10 @@ async def _fetch(client, url, path, stats):
                     head = b''
                     expected = total if total is not None else length
                 received = 0
-                async for part in response.aiter_bytes(64 * 1024):
+                # Count incoming bytes across ranges, without waiting for a 64 KiB buffer.
+                async for part in response.aiter_bytes():
                     received += len(part)
+                    stats['received_bytes'] = stats.get('received_bytes', 0) + len(part)
                     if expected is not None and received > expected:
                         raise MediaError('媒体数据超出声明长度。')
                     # The initial bytes=0-0 probe only supplies the first byte.
@@ -147,6 +151,26 @@ async def _fetch(client, url, path, stats):
 
     if len(head) < 8:
         raise MediaError('媒体头不完整。')
+
+
+async def _fetch_with_speed_check(client, url, path, stats):
+    # Check even when a read is stalled. A fast second resets the streak.
+    transfer = asyncio.create_task(_fetch(client, url, path, stats))
+    previous = slow = 0
+    try:
+        while True:
+            done, _ = await asyncio.wait({transfer}, timeout=1)
+            if done:
+                return await transfer
+            current = stats.get('received_bytes', 0)
+            slow = slow + 1 if current - previous < MIN_BYTES_PER_SECOND else 0
+            previous = current
+            if slow >= SLOW_SECONDS:
+                raise MediaError(f'连续 {SLOW_SECONDS} 秒下载速度低于 {MIN_BYTES_PER_SECOND // 1000} KB/s，切换备用地址。')
+    finally:
+        if not transfer.done():
+            transfer.cancel()
+            await asyncio.gather(transfer, return_exceptions=True)
 
 
 async def download_url_from_bili(url, out, info, *, backups=(), required=None, expected=None):
@@ -170,7 +194,9 @@ async def download_url_from_bili(url, out, info, *, backups=(), required=None, e
                 stats = {'track': info, 'mirror': index}
                 transient = False
                 try:
-                    await _fetch(client, candidate, out, stats)
+                    # Keep the last available source even if it is slow.
+                    fetch = _fetch_with_speed_check if index + 1 < len(candidates) else _fetch
+                    await fetch(client, candidate, out, stats)
                     if required:
                         probe_tracks(out, required, expected)
                 except _HTTPError as exc:

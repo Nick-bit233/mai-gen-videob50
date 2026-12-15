@@ -135,6 +135,48 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.calls, ['example.invalid', 'backup.invalid', 'backup.invalid'])
         backoff.assert_awaited_once()
 
+    def fetch_at_rates(self, rates, backups=('https://backup.invalid/a',)):
+        # Advance the reader one chunk per simulated second, without wall-clock sleeps.
+        async def tick(tasks, timeout):
+            self.assertEqual(timeout, 1)
+            await asyncio.sleep(0)
+            done = {task for task in tasks if task.done()}
+            return done, tasks - done
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for size in rates:
+                    yield b'0000ftyp' + bytes(size - 8)
+                    await asyncio.sleep(0)
+
+        def handler(req):
+            self.calls.append(req.url.host)
+            if req.url.host == 'example.invalid':
+                return httpx.Response(200, stream=Stream())
+            return httpx.Response(200, content=b'0000ftypbackup')
+
+        with patch.object(asyncio, 'wait', tick):
+            self.fetch(handler, backups=backups)
+
+    def test_ten_slow_seconds_switch_without_retry_and_replace_partial_file(self):
+        self.fetch_at_rates([20_000] * 12)
+        self.assertEqual(self.calls, ['example.invalid', 'backup.invalid'])
+        self.assertEqual(self.out.read_bytes(), b'0000ftypbackup')
+        primary = self.report.manifest['events'][-2]['value']
+        self.assertEqual(primary['received_bytes'], 200_000)
+        self.assertIn('100 KB/s', primary['reason'])
+
+    def test_reaching_threshold_resets_consecutive_slow_seconds(self):
+        rates = [20_000] * 9 + [100_000] + [20_000] * 9
+        self.fetch_at_rates(rates)
+        self.assertEqual(self.calls, ['example.invalid'])
+        self.assertEqual(self.out.stat().st_size, sum(rates))
+
+    def test_slow_only_source_finishes(self):
+        self.fetch_at_rates([20_000] * 12, backups=())
+        self.assertEqual(self.calls, ['example.invalid'])
+        self.assertEqual(self.out.stat().st_size, 240_000)
+
     def test_invalid_body_and_wrong_ranges(self):
         for status, headers, body in (
             (200, {}, b''),
