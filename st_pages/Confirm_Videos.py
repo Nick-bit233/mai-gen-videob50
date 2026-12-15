@@ -191,10 +191,12 @@ def _render_editor_contents(placeholder, charts_data: Dict, current_index: int, 
             # 使用封装的函数展示视频信息
             id = video_info.get('id', '未知')
             title = escape_markdown_text(video_info.get('title', id))
+            duration = video_info.get('duration')
+            duration_text = f"{duration}秒" if duration else "未知"
             st.markdown(f"- 视频标题：{title}")
             st.markdown(
                 f"- 链接：[🔗{id}]({video_info.get('url', '')}), "
-                f"总时长: {video_info.get('duration', '未知')}秒"
+                f"总时长：{duration_text}"
             )
             if video_info.get('_origin'):
                 st.markdown(f"- 来源：`{video_info['_origin']}` / `{video_info_platform(video_info) or 'unknown'}`")

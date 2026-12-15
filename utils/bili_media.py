@@ -11,6 +11,7 @@ from utils.diagnostics import current_report, execute
 from utils.process_errors import ProcessFailure
 
 CHUNK_SIZE = 4 * 1024 * 1024
+MP4_BOX_TYPES = (b'ftyp', b'styp', b'moov', b'free', b'sidx', b'mdat', b'moof')
 
 
 class MediaError(RuntimeError):
@@ -78,6 +79,7 @@ async def _fetch(client, url, path, stats):
     total = None
     offset = 0
     ranges = True
+    head = b''
     with open(path, 'wb') as dest:
         while total is None or offset < total:
             end = 0 if total is None else min(offset + CHUNK_SIZE, total) - 1
@@ -94,8 +96,12 @@ async def _fetch(client, url, path, stats):
                     continue
                 if status not in (200, 206):
                     raise _HTTPError(status)
-                mime = response.headers.get('content-type', '').lower()
-                if mime.startswith('text/') or 'json' in mime or 'xml' in mime:
+                mime = response.headers.get('content-type', '').partition(';')[0].strip().lower()
+                # Some Bilibili nodes label every range of a DASH track as JSON (#132).
+                # Only trust it after checking the range and the assembled media header.
+                if status == 206 and mime == 'application/json':
+                    stats['range_content_type'] = mime
+                elif mime.startswith('text/') or 'json' in mime or 'xml' in mime:
                     raise MediaError(f'HTTP {status} 返回网页或错误文本，并非媒体。')
                 raw_length = response.headers.get('content-length')
                 if raw_length is not None and not re.fullmatch(r'[0-9]+', raw_length):
@@ -119,12 +125,18 @@ async def _fetch(client, url, path, stats):
                     # A mirror ignoring Range may send the full file, even mid-transfer.
                     dest.seek(0)
                     dest.truncate()
+                    head = b''
                     expected = total if total is not None else length
                 received = 0
                 async for part in response.aiter_bytes(64 * 1024):
                     received += len(part)
                     if expected is not None and received > expected:
                         raise MediaError('媒体数据超出声明长度。')
+                    # The initial bytes=0-0 probe only supplies the first byte.
+                    if len(head) < 8:
+                        head += part[:8 - len(head)]
+                        if len(head) == 8 and not (head.startswith(b'FLV') or head[4:8] in MP4_BOX_TYPES):
+                            raise MediaError('媒体头无效，响应可能是错误页面。')
                     dest.write(part)
                 stats['bytes'] = dest.tell()
                 if not received or (expected is not None and received != expected):
@@ -133,10 +145,8 @@ async def _fetch(client, url, path, stats):
                     break
                 offset += received
 
-    with open(path, 'rb') as media:
-        head = media.read(12)
-    if not (head.startswith(b'FLV') or head[4:8] in (b'ftyp', b'styp', b'moov', b'free', b'sidx', b'mdat', b'moof')):
-        raise MediaError('媒体头无效，响应可能是错误页面。')
+    if len(head) < 8:
+        raise MediaError('媒体头不完整。')
 
 
 async def download_url_from_bili(url, out, info, *, backups=(), required=None, expected=None):

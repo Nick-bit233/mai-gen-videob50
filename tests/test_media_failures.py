@@ -59,6 +59,57 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(event['redirects'], len(self.calls))
         self.assertNotIn('PRIVATE', str(event))
 
+    def test_json_labelled_media_across_ranges(self):
+        data = b'\x00\x00\x00\x18ftypisom' + bytes(range(20))
+
+        def handler(req):
+            a, b = map(int, req.headers['range'][6:].split('-'))
+            self.calls.append((a, b))
+            return httpx.Response(206, headers={
+                'content-type': 'Application/JSON; charset=utf-8',
+                'content-range': f'bytes {a}-{b}/{len(data)}',
+            }, content=data[a:b+1])
+
+        with patch.object(bili_media, 'probe_tracks') as probe:
+            self.fetch(handler, required={'audio'}, expected=120.106)
+        self.assertEqual(self.calls[:2], [(0, 0), (1, 8)])
+        self.assertEqual(self.out.read_bytes(), data)
+        probe.assert_called_once_with(str(self.out), {'audio'}, 120.106)
+        event = self.report.manifest['events'][-1]['value']
+        self.assertEqual(event['range_content_type'], 'application/json')
+
+    def test_real_json_range_rejected_early_and_backup_used(self):
+        data = b'{"error":"PRIVATE"}' + b' ' * 100
+
+        def handler(req):
+            self.calls.append(req.url.host)
+            if req.url.host == 'backup.invalid':
+                return httpx.Response(200, content=b'0000ftypcomplete')
+            a, b = map(int, req.headers['range'][6:].split('-'))
+            return httpx.Response(206, headers={
+                'content-type': 'application/json',
+                'content-range': f'bytes {a}-{b}/{len(data)}',
+            }, content=data[a:b+1])
+
+        self.fetch(handler, backups=['https://backup.invalid/a'])
+        self.assertLessEqual(len(self.calls), 3)
+        self.assertEqual(self.calls[-1], 'backup.invalid')
+        self.assertEqual(self.out.read_bytes(), b'0000ftypcomplete')
+        self.assertNotIn('PRIVATE', str(self.report.manifest['events']))
+
+    def test_full_response_replaces_previously_validated_header(self):
+        data = b'0000ftypcomplete'
+
+        def handler(req):
+            a, b = map(int, req.headers['range'][6:].split('-'))
+            if a >= 8:
+                return httpx.Response(200, content=b'!' * len(data))
+            return httpx.Response(206, headers={'content-range': f'bytes {a}-{b}/{len(data)}'},
+                                  content=data[a:b+1])
+
+        with self.assertRaisesRegex(bili_media.MediaError, '媒体头无效'):
+            self.fetch(handler)
+
     def test_range_unsupported_once(self):
         def handler(req):
             self.calls.append(req.headers.get('range'))
@@ -89,6 +140,9 @@ class MediaTests(unittest.TestCase):
             (200, {}, b''),
             (200, {}, b'<html>denied</html>'),
             (200, {'content-type': 'text/html'}, b'0000ftypfake'),
+            (200, {'content-type': 'application/json'}, b'0000ftypfake'),
+            (206, {'content-type': 'application/json', 'content-range': 'bytes 1-1/100'}, b'0'),
+            (206, {'content-type': 'application/json', 'content-range': 'bytes 0-0/1'}, b'\x00'),
             (206, {}, b'0'),
             (206, {'content-range': 'bytes 1-1/100'}, b'0'),
             (206, {'content-range': 'bytes 0-0/100'}, b'12'),
