@@ -59,6 +59,57 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(event['redirects'], len(self.calls))
         self.assertNotIn('PRIVATE', str(event))
 
+    def test_short_ranges_resume_at_actual_end(self):
+        data = b'0000ftypcomplete'
+
+        def handler(req):
+            start, end = map(int, req.headers['range'][6:].split('-'))
+            self.calls.append(start)
+            last = min(start + 3, end)
+            return httpx.Response(206, headers={'content-range': f'bytes {start}-{last}/{len(data)}'},
+                                  content=data[start:last+1])
+
+        self.fetch(handler)
+        self.assertEqual(self.calls, [0, 1, 5, 9, 13])
+        self.assertEqual(self.out.read_bytes(), data)
+
+    def test_repeated_tiny_ranges_are_bounded(self):
+        def handler(req):
+            start = int(req.headers['range'][6:].split('-')[0])
+            self.calls.append(start)
+            return httpx.Response(206, headers={'content-range': f'bytes {start}-{start}/100'},
+                                  content=b'0')
+
+        with self.assertRaisesRegex(bili_media.MediaError, '过小的分段'):
+            self.fetch(handler)
+        self.assertLess(len(self.calls), 100)
+
+    def test_complete_206_during_probe_or_resume(self):
+        data = b'0000ftypcomplete'
+        for probe_only in (True, False):
+            def handler(req):
+                self.calls.append(req.headers['range'])
+                last = len(data) - 1 if probe_only or len(self.calls) > 1 else 0
+                return httpx.Response(206, headers={'content-range': f'bytes 0-{last}/{len(data)}'},
+                                      content=data[:last+1])
+
+            self.calls.clear()
+            self.fetch(handler)
+            self.assertEqual(len(self.calls), 1 if probe_only else 2)
+            self.assertEqual(self.out.read_bytes(), data)
+
+    def test_invalid_followup_ranges(self):
+        for cr, body in [('bytes 0-7/16', b'0000ftyp'), ('bytes 1-8/17', b'12345678'),
+                         ('bytes 1-4/16', b'123'), ('bytes 1-9/16', b'123456789'),
+                         ('bytes 0-16/17', b'0000ftyp123456789')]:
+            def handler(req):
+                if req.headers['range'] == 'bytes=0-0':
+                    return httpx.Response(206, headers={'content-range': 'bytes 0-0/16'}, content=b'0')
+                return httpx.Response(206, headers={'content-range': cr}, content=body)
+
+            with self.subTest(cr=cr), self.assertRaises(bili_media.MediaError):
+                self.fetch(handler)
+
     def test_range_unsupported_once(self):
         def handler(req):
             self.calls.append(req.headers.get('range'))

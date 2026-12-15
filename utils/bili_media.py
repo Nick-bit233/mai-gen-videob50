@@ -78,6 +78,7 @@ async def _fetch(client, url, path, stats):
     total = None
     offset = 0
     ranges = True
+    short_ranges = 0
     with open(path, 'wb') as dest:
         while total is None or offset < total:
             end = 0 if total is None else min(offset + CHUNK_SIZE, total) - 1
@@ -107,11 +108,26 @@ async def _fetch(client, url, path, stats):
                     if not ranges or not match:
                         raise MediaError('分段响应的 Content-Range 无效。')
                     start, last, size = map(int, match.groups())
-                    if start != offset or last != end or size <= last or (total is not None and size != total):
+                    if not start <= last < size or (total is not None and size != total):
                         raise MediaError('媒体分段位置或总长度不一致。')
-                    expected = end - offset + 1
+                    complete = start == 0 and last == size - 1
+                    if not complete and (start != offset or last > end):
+                        raise MediaError('媒体分段位置或总长度不一致。')
+                    expected = last - start + 1
                     if length is not None and length != expected:
                         raise MediaError('媒体分段长度不一致。')
+                    if complete:
+                        # A full 206 replaces any previously downloaded prefix.
+                        dest.seek(0)
+                        dest.truncate()
+                        offset = 0
+                    elif last < end and expected < 64 * 1024:
+                        # Allow CDN caps but bound repeated tiny responses.
+                        short_ranges += 1
+                        if short_ranges > 8:
+                            raise MediaError('媒体节点连续返回过小的分段。')
+                    else:
+                        short_ranges = 0
                     total = size
                 else:
                     if cr or (total is not None and length is not None and length != total):
