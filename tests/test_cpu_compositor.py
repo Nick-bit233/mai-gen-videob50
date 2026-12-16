@@ -1,13 +1,73 @@
+from contextlib import ExitStack
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
 import numpy as np
-from moviepy import CompositeVideoClip, ImageClip, VideoClip
+from moviepy import AudioFileClip, CompositeVideoClip, ImageClip, VideoClip, VideoFileClip
+from moviepy.config import FFMPEG_BINARY
 
-from utils.CpuCompositor import cache_game_scene, cache_info_scene, opaque_export
+from utils.CpuCompositor import CpuReaderStack, cache_game_scene, cache_info_scene, compact_scene, opaque_export
 from utils.VideoUtils import add_clip_with_transition
 
 
 class CpuCompositorTests(unittest.TestCase):
+    def test_reader_eviction_preserves_audio_and_video_across_transitions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / 'source.mp4')
+            subprocess.run([FFMPEG_BINARY, '-loglevel', 'error', '-f', 'lavfi', '-i',
+                            'testsrc2=size=64x48:rate=12', '-f', 'lavfi', '-i',
+                            'sine=frequency=523:sample_rate=44100', '-t', '15',
+                            '-c:v', 'libx264', '-c:a', 'aac', path], check=True)
+
+            def render(stack):
+                with stack:
+                    clips, readers = [], []
+                    for start in (0, 1, 2, 3):
+                        source = stack.enter_context(VideoFileClip(path))
+                        readers.extend([source.reader, source.audio.reader])
+                        clip = source.subclipped(start, start + 3)
+                        add_clip_with_transition(clips, clip, set_start=True, trans_time=1)
+                    timeline = stack.enter_context(CompositeVideoClip(clips))
+                    if isinstance(stack, CpuReaderStack):
+                        self.assertIsNone(readers[0].proc)
+                        self.assertIsNone(readers[1].proc)
+                    frames = []
+                    times = (0, 2.5, 4.5, 6.5, 8.8, 0.5)
+                    for t in times:
+                        frames.append(timeline.audio.get_frame(t + np.arange(128) / 44100))
+                    for t in times:
+                        frames.append(timeline.get_frame(t))
+                        if isinstance(stack, CpuReaderStack):
+                            self.assertLessEqual(sum(r.proc is not None for r in readers), 4)
+                self.assertTrue(all(r.proc is None for r in readers))
+                return frames
+
+            for actual, expected in zip(render(CpuReaderStack()), render(ExitStack())):
+                np.testing.assert_array_equal(actual, expected)
+
+            with self.assertRaisesRegex(RuntimeError, 'cancel export'):
+                with CpuReaderStack() as stack:
+                    music = stack.enter_context(AudioFileClip(path))
+                    background = stack.enter_context(VideoFileClip(path, audio=False))
+                    readers = [music.reader, background.reader]
+                    for _ in range(2):
+                        stack.enter_context(VideoFileClip(path))
+                    self.assertTrue(all(r.proc is None for r in readers))
+                    music.get_frame(1)
+                    background.get_frame(1)
+                    self.assertTrue(all(r.proc is not None for r in readers))
+                    raise RuntimeError('cancel export')
+            self.assertTrue(all(r.proc is None for r in readers))
+
+    def test_compact_scene_keeps_uncached_and_masked_scenes(self):
+        scene = ImageClip(np.zeros((4, 4, 3), np.uint8)).with_duration(1)
+        self.assertIs(compact_scene(scene), scene)
+        masked = scene.with_mask()
+        masked.cached_opaque_canvas = True
+        self.assertIs(compact_scene(masked), masked)
+
     def test_static_cache_handles_translucency_clipping_and_short_video(self):
         rng = np.random.default_rng(7)
         def pixels(h, w):
@@ -24,7 +84,11 @@ class CpuCompositorTests(unittest.TestCase):
         times = [0, 0.91, 2.5]
         expected = [scene.get_frame(t) for t in times]
         cache_game_scene(scene, bg, game, pos, score, text, label)
-        frames = [scene.get_frame(t) for t in times]
+        compact = compact_scene(scene)
+        self.assertFalse(hasattr(compact, 'clips'))
+        self.assertEqual(compact.size, scene.size)
+        self.assertIs(compact.audio, scene.audio)
+        frames = [compact.get_frame(t) for t in times]
         for actual, reference in zip(frames, expected):
             np.testing.assert_allclose(actual, reference, rtol=0, atol=2)
 

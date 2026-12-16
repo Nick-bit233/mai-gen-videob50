@@ -1,5 +1,4 @@
 import os
-from contextlib import ExitStack
 from pathlib import Path
 import time
 import cv2
@@ -15,7 +14,7 @@ from utils.PageUtils import remove_invalid_chars
 from utils.TextRenderer import TextRenderer, TextStyle, LayoutConfig
 from utils.AccelRenderer import get_ffmpeg_binary
 from utils.process_errors import user_error
-from utils.CpuCompositor import cache_game_scene, cache_info_scene, opaque_export
+from utils.CpuCompositor import CpuReaderStack, cache_game_scene, cache_info_scene, compact_scene, opaque_export
 from typing import Union, Tuple
 from utils.style_config import resolve_bgm
 from utils.theme_artifacts import clip_recipe, clip_is_current, record_clip_recipe, validate_image_style, record_clip_order, ordered_clip_files
@@ -595,6 +594,8 @@ def create_video_segment(
     if bg_clip is bg_image_clip:
         cache_game_scene(composite_clip, bg_clip, video_clip, video_pos,
                          main_image_clip, text_clip, text_pos)
+        if isinstance(resources, CpuReaderStack):
+            composite_clip = compact_scene(composite_clip)
     return composite_clip.with_duration(clip_config['duration'])
 
 
@@ -1122,7 +1123,7 @@ def render_complete_full_video(
     # CPU 渲染回退路径
     print(f"正在合成完整视频...")
     temporary_output = os.path.join(video_output_path, f'.render-full-{uuid4().hex}.mp4')
-    resources = ExitStack()
+    resources = CpuReaderStack()
     try:
         final_video = create_full_video(
             game_type=game_type,
