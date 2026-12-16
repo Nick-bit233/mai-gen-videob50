@@ -11,11 +11,17 @@ from utils.diagnostics import current_report, execute
 from utils.process_errors import ProcessFailure
 
 CHUNK_SIZE = 4 * 1024 * 1024
+MIN_BYTES_PER_SECOND = 100_000
+SLOW_SECONDS = 10
 MP4_BOX_TYPES = (b'ftyp', b'styp', b'moov', b'free', b'sidx', b'mdat', b'moof')
 
 
 class MediaError(RuntimeError):
     """Public explanation; never store a signed URL or a response body here."""
+
+
+class _SlowTransfer(MediaError):
+    """A slow transfer may still be usable if all other mirrors fail."""
 
 
 class _HTTPError(MediaError):
@@ -125,18 +131,23 @@ async def _fetch(client, url, path, stats):
                     # A mirror ignoring Range may send the full file, even mid-transfer.
                     dest.seek(0)
                     dest.truncate()
+                    stats.pop('valid_header', None)
                     head = b''
                     expected = total if total is not None else length
                 received = 0
-                async for part in response.aiter_bytes(64 * 1024):
+                # Count incoming bytes across ranges, without waiting for a 64 KiB buffer.
+                async for part in response.aiter_bytes():
                     received += len(part)
+                    stats['received_bytes'] = stats.get('received_bytes', 0) + len(part)
                     if expected is not None and received > expected:
                         raise MediaError('媒体数据超出声明长度。')
                     # The initial bytes=0-0 probe only supplies the first byte.
                     if len(head) < 8:
                         head += part[:8 - len(head)]
-                        if len(head) == 8 and not (head.startswith(b'FLV') or head[4:8] in MP4_BOX_TYPES):
-                            raise MediaError('媒体头无效，响应可能是错误页面。')
+                        if len(head) == 8:
+                            if not (head.startswith(b'FLV') or head[4:8] in MP4_BOX_TYPES):
+                                raise MediaError('媒体头无效，响应可能是错误页面。')
+                            stats['valid_header'] = True
                     dest.write(part)
                 stats['bytes'] = dest.tell()
                 if not received or (expected is not None and received != expected):
@@ -147,6 +158,26 @@ async def _fetch(client, url, path, stats):
 
     if len(head) < 8:
         raise MediaError('媒体头不完整。')
+
+
+async def _fetch_with_speed_check(client, url, path, stats):
+    # Check even when a read is stalled. A fast second resets the streak.
+    transfer = asyncio.create_task(_fetch(client, url, path, stats))
+    previous = slow = 0
+    try:
+        while True:
+            done, _ = await asyncio.wait({transfer}, timeout=1)
+            if done:
+                return await transfer
+            current = stats.get('received_bytes', 0)
+            slow = slow + 1 if current - previous < MIN_BYTES_PER_SECOND else 0
+            previous = current
+            if slow >= SLOW_SECONDS:
+                raise _SlowTransfer(f'连续 {SLOW_SECONDS} 秒下载速度低于 {MIN_BYTES_PER_SECOND // 1000} KB/s，切换备用地址。')
+    finally:
+        if not transfer.done():
+            transfer.cancel()
+            await asyncio.gather(transfer, return_exceptions=True)
 
 
 async def download_url_from_bili(url, out, info, *, backups=(), required=None, expected=None):
@@ -163,16 +194,31 @@ async def download_url_from_bili(url, out, info, *, backups=(), required=None, e
     report = current_report()
     async with httpx.AsyncClient(headers=HEADERS, timeout=httpx.Timeout(30, connect=10),
                                  follow_redirects=True, max_redirects=5) as client:
-        # One extra attempt across all mirrors. Never repeat a refusal or a bad file.
+        # One transient retry across mirrors, plus at most one final slow-source fallback.
         retry_left = True
-        for index, candidate in enumerate(candidates):
+        slow_index = None
+        for attempt in range(len(candidates) + 1):
+            fallback = attempt == len(candidates)
+            if fallback and slow_index is None:
+                break
+            index = slow_index if fallback else attempt
+            candidate = candidates[index]
             while True:
                 stats = {'track': info, 'mirror': index}
+                if fallback:
+                    stats['slow_fallback'] = True
                 transient = False
                 try:
-                    await _fetch(client, candidate, out, stats)
+                    # Both the last mirror and the final fallback use normal timeouts.
+                    fetch = _fetch_with_speed_check if attempt + 1 < len(candidates) else _fetch
+                    await fetch(client, candidate, out, stats)
                     if required:
                         probe_tracks(out, required, expected)
+                except _SlowTransfer as exc:
+                    reason = str(exc)
+                    # A one-byte probe alone does not qualify for fallback.
+                    if slow_index is None and stats.get('valid_header'):
+                        slow_index = index
                 except _HTTPError as exc:
                     reason = str(exc)
                     transient = exc.status in (500, 502, 503, 504)
@@ -194,11 +240,14 @@ async def download_url_from_bili(url, out, info, *, backups=(), required=None, e
                     report.note('media_request', stats)
                     return
                 report.note('media_request', dict(stats, reason=reason))
-                if transient and retry_left:
+                if transient and retry_left and not fallback:
                     retry_left = False
                     await asyncio.sleep(1)
                     continue
                 label = f'备用{index}' if index else '主地址'
+                if fallback:
+                    errors = errors[:2]
+                    label = f'回退至{label}'
                 errors.append(f'{label} {reason}')
                 break
     raise MediaError(f'{info}下载失败（{"；".join(errors[:3])}）。请检查视频能否播放，或更换视频来源。')
