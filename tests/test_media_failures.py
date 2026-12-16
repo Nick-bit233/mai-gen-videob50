@@ -135,7 +135,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.calls, ['example.invalid', 'backup.invalid', 'backup.invalid'])
         backoff.assert_awaited_once()
 
-    def fetch_at_rates(self, rates, backups=('https://backup.invalid/a',)):
+    def fetch_with_ticks(self, handler, backups):
         # Advance the reader one chunk per simulated second, without wall-clock sleeps.
         async def tick(tasks, timeout):
             self.assertEqual(timeout, 1)
@@ -143,6 +143,11 @@ class MediaTests(unittest.TestCase):
             done = {task for task in tasks if task.done()}
             return done, tasks - done
 
+        with patch.object(asyncio, 'wait', tick):
+            self.fetch(handler, backups=backups)
+
+    def fetch_at_rates(self, rates, backups=('https://backup.invalid/a',), backup_status=200,
+                       return_status=None):
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):
                 for size in rates:
@@ -152,11 +157,12 @@ class MediaTests(unittest.TestCase):
         def handler(req):
             self.calls.append(req.url.host)
             if req.url.host == 'example.invalid':
+                if return_status and len(self.calls) > 1:
+                    return httpx.Response(return_status)
                 return httpx.Response(200, stream=Stream())
-            return httpx.Response(200, content=b'0000ftypbackup')
+            return httpx.Response(backup_status, content=b'0000ftypbackup')
 
-        with patch.object(asyncio, 'wait', tick):
-            self.fetch(handler, backups=backups)
+        self.fetch_with_ticks(handler, backups)
 
     def test_ten_slow_seconds_switch_without_retry_and_replace_partial_file(self):
         self.fetch_at_rates([20_000] * 12)
@@ -176,6 +182,64 @@ class MediaTests(unittest.TestCase):
         self.fetch_at_rates([20_000] * 12, backups=())
         self.assertEqual(self.calls, ['example.invalid'])
         self.assertEqual(self.out.stat().st_size, 240_000)
+
+    def test_slow_source_finishes_after_backup_refusal(self):
+        for status in (403, 404):
+            with self.subTest(status=status):
+                self.calls.clear()
+                self.fetch_at_rates([20_000] * 12, backup_status=status)
+                self.assertEqual(self.calls, ['example.invalid', 'backup.invalid', 'example.invalid'])
+                self.assertEqual(self.out.read_bytes(), (b'0000ftyp' + bytes(19_992)) * 12)
+
+    def test_slow_fallback_only_once_after_all_mirrors_fail(self):
+        with self.assertRaisesRegex(bili_media.MediaError, '503'):
+            self.fetch_at_rates([20_000] * 12, backups=['https://b.invalid', 'https://c.invalid'],
+                                backup_status=403, return_status=503)
+        self.assertEqual(self.calls, ['example.invalid', 'b.invalid', 'c.invalid', 'example.invalid'])
+
+    def test_backup_rate_limit_stops_before_slow_fallback(self):
+        with self.assertRaisesRegex(bili_media.MediaError, '429'):
+            self.fetch_at_rates([20_000] * 12, backups=['https://backup.invalid', 'https://c.invalid'],
+                                backup_status=429)
+        self.assertEqual(self.calls, ['example.invalid', 'backup.invalid'])
+
+    def test_slow_backup_can_be_the_fallback(self):
+        class SlowStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'0000ftyp'
+                for _ in range(12):
+                    await asyncio.sleep(0)
+                    yield b'x'
+
+        def handler(req):
+            self.calls.append(req.url.host)
+            if req.url.host == 'b.invalid':
+                return httpx.Response(200, stream=SlowStream())
+            return httpx.Response(403)
+
+        self.fetch_with_ticks(handler, ['https://b.invalid', 'https://c.invalid'])
+        self.assertEqual(self.calls, ['example.invalid', 'b.invalid', 'c.invalid', 'b.invalid'])
+        self.assertEqual(self.out.read_bytes(), b'0000ftyp' + b'x' * 12)
+        event = self.report.manifest['events'][-1]['value']
+        self.assertTrue(event['slow_fallback'])
+        self.assertEqual(event['mirror'], 1)
+
+    def test_probe_byte_alone_does_not_qualify_for_fallback(self):
+        async def handler(req):
+            self.calls.append((req.url.host, req.headers['range']))
+            if req.url.host == 'backup.invalid':
+                return httpx.Response(404)
+            if req.headers['range'] == 'bytes=0-0':
+                return httpx.Response(206, headers={'content-range': 'bytes 0-0/100'}, content=b'0')
+            for _ in range(12):
+                await asyncio.sleep(0)
+            self.fail('The stalled request should have been cancelled')
+
+        with self.assertRaisesRegex(bili_media.MediaError, '404'):
+            self.fetch_with_ticks(handler, ['https://backup.invalid'])
+        self.assertEqual(self.calls, [('example.invalid', 'bytes=0-0'),
+                                      ('example.invalid', 'bytes=1-8'),
+                                      ('backup.invalid', 'bytes=0-0')])
 
     def test_invalid_body_and_wrong_ranges(self):
         for status, headers, body in (
