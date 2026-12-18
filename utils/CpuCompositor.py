@@ -1,8 +1,89 @@
 """CPU fast paths for the fixed layer layouts produced by VideoUtils."""
+from collections import OrderedDict
+from contextlib import ExitStack
+
 import cv2
 import numpy as np
-from moviepy import ImageClip
+from moviepy import AudioFileClip, ImageClip, VideoClip, VideoFileClip
 from PIL import Image
+
+
+class CpuReaderStack(ExitStack):
+    """Keep MoviePy's sources alive, but only run decoders for active layers."""
+
+    def __init__(self):
+        super().__init__()
+        self._active = OrderedDict()
+        self.callback(self._active.clear)
+
+    def enter_context(self, clip):
+        super().enter_context(clip)
+        # Register before subclipping: MoviePy copies the source frame function.
+        if isinstance(clip, VideoFileClip):
+            self._track(clip)
+            if clip.audio is not None:
+                self._track(clip.audio)
+        elif isinstance(clip, AudioFileClip):
+            self._track(clip)
+        return clip
+
+    def _activate(self, reader):
+        if reader in self._active:
+            self._active.move_to_end(reader)
+            return
+        # Two overlapping scenes, each with gameplay and an optional video background.
+        if len(self._active) >= 4:
+            old, _ = self._active.popitem(last=False)
+            self._release(old)
+        self._active[reader] = None
+
+    @staticmethod
+    def _close_pipes(proc):
+        # MoviePy 2.2.1 skips closing pipes when FFmpeg already reached EOF.
+        if proc is not None:
+            proc.stdout.close()
+            proc.stderr.close()
+
+    def _release(self, reader):
+        proc = reader.proc
+        reader.close()
+        self._close_pipes(proc)
+
+    def _track(self, clip):
+        self._activate(clip.reader)
+        self.callback(self._release, clip.reader)
+
+        def frame(t):
+            reader = clip.reader
+            self._activate(reader)
+            if reader.proc is None:
+                if isinstance(clip, AudioFileClip):
+                    # MoviePy retains its PCM buffer. Resume at the next unread sample.
+                    reader.initialize(reader.pos / reader.fps)
+                else:
+                    reader.initialize(t)
+            proc = reader.proc
+            try:
+                return reader.get_frame(t)
+            finally:
+                # A seek may replace the decoder inside MoviePy.
+                if reader.proc is not proc:
+                    self._close_pipes(proc)
+
+        clip.frame_function = frame
+
+
+def compact_scene(scene):
+    """A cached frame function already owns the flattened image and gameplay tile."""
+    if not getattr(scene, 'cached_opaque_canvas', False) or scene.mask is not None:
+        return scene
+    clip = VideoClip(duration=scene.duration)
+    clip.size = scene.size
+    clip.fps = scene.fps
+    clip.frame_function = scene.frame_function
+    clip.audio = scene.audio
+    clip.cached_opaque_canvas = True
+    return clip
 
 
 def _rgba(clip):
