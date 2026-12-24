@@ -1296,7 +1296,8 @@ def _get_encoder_args_with_fallback(codec: str, bitrate: str, force_software: bo
 
 
 def _run_ffmpeg_encode_with_fallback(cmd_prefix: list, output_path: str,
-                                     codec: str, bitrate: str, stage: str):
+                                     codec: str, bitrate: str, stage: str,
+                                     audio_args: list = None):
     from utils.diagnostics import current_report
     report = current_report()
     disabled = report.manifest.setdefault('disabled_encoders', [])
@@ -1313,8 +1314,9 @@ def _run_ffmpeg_encode_with_fallback(cmd_prefix: list, output_path: str,
         used_codecs.add(codec_name)
         if os.path.exists(output_path):
             os.remove(output_path)
-        cmd = cmd_prefix + encoder_args + [
+        cmd = cmd_prefix + encoder_args + (audio_args or [
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+        ]) + [
             output_path
         ]
         try:
@@ -1351,7 +1353,8 @@ def _render_xfade_body_segment(input_path: str, start: float, duration: float,
         '-filter_complex', filter_complex,
         '-map', '[v]', '-map', '[a]'
     ]
-    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage)
+    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage,
+                                    ['-c:a', 'pcm_s16le', '-ar', '48000'])
 
 
 def _render_xfade_transition_segment(left_path: str, right_path: str,
@@ -1378,7 +1381,8 @@ def _render_xfade_transition_segment(left_path: str, right_path: str,
         '-filter_complex', filter_complex,
         '-map', '[vout]', '-map', '[aout]'
     ]
-    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage)
+    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage,
+                                    ['-c:a', 'pcm_s16le', '-ar', '48000'])
 
 
 def _concat_island_segments(segment_paths: list, list_file: str, output_path: str,
@@ -1388,11 +1392,14 @@ def _concat_island_segments(segment_paths: list, list_file: str, output_path: st
             safe_path = os.path.abspath(path).replace('\\', '/').replace("'", "'\\''")
             f.write(f"file '{safe_path}'\n")
 
+    # 视频可流拷贝，音频必须整体重编码一次。island 中间产物使用 PCM 音轨（MKV），
+    # 避免各段独立 AAC 编码的 priming/padding 在拼接边界产生静音卡顿。
     copy_cmd = [
         get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
         '-f', 'concat', '-safe', '0',
         '-i', list_file,
-        '-c', 'copy',
+        '-c:v', 'copy',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
         output_path
     ]
     try:
@@ -1476,7 +1483,7 @@ def combine_full_video_xfade_islands(video_clip_path: str, trans_time: float = 1
             body_duration = body_end - body_start
 
             if body_duration > frame_epsilon:
-                body_path = os.path.join(temp_dir, f"{segment_index:04d}_body_{i:04d}.mp4")
+                body_path = os.path.join(temp_dir, f"{segment_index:04d}_body_{i:04d}.mkv")
                 print(f"[Island] 生成主体片段 {i + 1}/{len(file_paths)}: "
                       f"start={body_start:.3f}, duration={body_duration:.3f}")
                 _render_xfade_body_segment(
@@ -1497,7 +1504,7 @@ def combine_full_video_xfade_islands(video_clip_path: str, trans_time: float = 1
             if i < len(file_paths) - 1:
                 transition_duration = transition_times[i]
                 if transition_duration > frame_epsilon:
-                    transition_path = os.path.join(temp_dir, f"{segment_index:04d}_transition_{i:04d}_{i + 1:04d}.mp4")
+                    transition_path = os.path.join(temp_dir, f"{segment_index:04d}_transition_{i:04d}_{i + 1:04d}.mkv")
                     left_start = durations[i] - transition_duration
                     print(f"[Island] 生成转场 {i + 1}->{i + 2}: duration={transition_duration:.3f}")
                     _render_xfade_transition_segment(
