@@ -1210,7 +1210,8 @@ def combine_full_video_direct(video_clip_path, auto_add_transition=False, trans_
         inputs = [str(folder / name) for name in sorted_files]
         for path in inputs:
             probe_media(path)
-        _concat_island_segments(inputs, str(listing), str(pending), video_fps)
+        _concat_island_segments(inputs, str(listing), str(pending), video_fps,
+                                trim_audio_to_video=True)
         probe_media(pending)
         os.replace(pending, output_path)
         print(f"[Timer] 拼接(concat)总耗时: {time.perf_counter() - t_concat_start:.2f}s")
@@ -1296,7 +1297,8 @@ def _get_encoder_args_with_fallback(codec: str, bitrate: str, force_software: bo
 
 
 def _run_ffmpeg_encode_with_fallback(cmd_prefix: list, output_path: str,
-                                     codec: str, bitrate: str, stage: str):
+                                     codec: str, bitrate: str, stage: str,
+                                     audio_args: list = None):
     from utils.diagnostics import current_report
     report = current_report()
     disabled = report.manifest.setdefault('disabled_encoders', [])
@@ -1313,8 +1315,9 @@ def _run_ffmpeg_encode_with_fallback(cmd_prefix: list, output_path: str,
         used_codecs.add(codec_name)
         if os.path.exists(output_path):
             os.remove(output_path)
-        cmd = cmd_prefix + encoder_args + [
+        cmd = cmd_prefix + encoder_args + (audio_args or [
             '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+        ]) + [
             output_path
         ]
         try:
@@ -1351,7 +1354,8 @@ def _render_xfade_body_segment(input_path: str, start: float, duration: float,
         '-filter_complex', filter_complex,
         '-map', '[v]', '-map', '[a]'
     ]
-    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage)
+    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage,
+                                    ['-c:a', 'pcm_s16le', '-ar', '48000'])
 
 
 def _render_xfade_transition_segment(left_path: str, right_path: str,
@@ -1378,28 +1382,77 @@ def _render_xfade_transition_segment(left_path: str, right_path: str,
         '-filter_complex', filter_complex,
         '-map', '[vout]', '-map', '[aout]'
     ]
-    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage)
+    _run_ffmpeg_encode_with_fallback(cmd_prefix, output_path, codec, bitrate, stage,
+                                    ['-c:a', 'pcm_s16le', '-ar', '48000'])
 
 
 def _concat_island_segments(segment_paths: list, list_file: str, output_path: str,
-                            video_fps: int):
+                            video_fps: int, trim_audio_to_video: bool = False):
     with open(list_file, 'w', encoding='utf-8') as f:
         for path in segment_paths:
             safe_path = os.path.abspath(path).replace('\\', '/').replace("'", "'\\''")
             f.write(f"file '{safe_path}'\n")
 
-    copy_cmd = [
-        get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
-        '-f', 'concat', '-safe', '0',
-        '-i', list_file,
-        '-c', 'copy',
-        output_path
-    ]
+    # 视频可流拷贝，音频必须整体重编码一次。island 中间产物使用 PCM 音轨（MKV），
+    # 避免各段独立 AAC 编码的 priming/padding 在拼接边界产生静音卡顿。
+    audio_dir = None
     try:
-        _run_subprocess_checked(copy_cmd, "transition island 最终 concat")
-        return
-    except RuntimeError as e:
-        print(f"[Warning] 最终 concat 流拷贝失败，将回退重编码: {e}")
+        if trim_audio_to_video:
+            # 普通 MP4 片段仍是独立 AAC 编码，解码时尾部 padding 会超出视频时长；
+            # 先逐段把音频裁到视频时长并转成 PCM，再由 concat 统一编码一次。
+            from utils.media_probe import probe_media
+            audio_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)),
+                                     f'.concat-audio-{uuid4().hex}')
+            os.makedirs(audio_dir, exist_ok=True)
+            audio_list_file = os.path.join(audio_dir, 'audio_list.txt')
+            with open(audio_list_file, 'w', encoding='utf-8') as audio_list:
+                for index, path in enumerate(segment_paths):
+                    info = probe_media(path)
+                    duration = float(info['duration'])
+                    wav_path = os.path.join(audio_dir, f'{index:04d}.wav')
+                    if info.get('audio'):
+                        trim_cmd = [
+                            get_ffmpeg_binary('ffmpeg'), '-y', '-nostdin', '-hide_banner',
+                            '-loglevel', 'warning', '-i', path, '-vn',
+                            '-af', f'aresample=48000,apad,atrim=duration={duration:.6f},asetpts=N/SR/TB',
+                            '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', wav_path
+                        ]
+                    else:
+                        trim_cmd = [
+                            get_ffmpeg_binary('ffmpeg'), '-y', '-nostdin', '-hide_banner',
+                            '-loglevel', 'warning', '-f', 'lavfi',
+                            '-i', 'anullsrc=r=48000:cl=stereo', '-t', f'{duration:.6f}',
+                            '-c:a', 'pcm_s16le', wav_path
+                        ]
+                    _run_subprocess_checked(trim_cmd, "拼接前裁剪片段音频")
+                    safe_wav = os.path.abspath(wav_path).replace('\\', '/').replace("'", "'\\''")
+                    audio_list.write(f"file '{safe_wav}'\n")
+            copy_cmd = [
+                get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
+                '-f', 'concat', '-safe', '0', '-i', list_file,
+                '-f', 'concat', '-safe', '0', '-i', audio_list_file,
+                '-map', '0:v:0', '-map', '1:a:0',
+                '-c:v', 'copy',
+                '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+                output_path
+            ]
+        else:
+            copy_cmd = [
+                get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
+                '-f', 'concat', '-safe', '0',
+                '-i', list_file,
+                '-c:v', 'copy',
+                '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+                output_path
+            ]
+        try:
+            _run_subprocess_checked(copy_cmd, "transition island 最终 concat")
+            return
+        except RuntimeError as e:
+            print(f"[Warning] 最终 concat 音轨重编码失败，将回退全量重编码: {e}")
+    finally:
+        if audio_dir and os.path.isdir(audio_dir):
+            shutil.rmtree(audio_dir, ignore_errors=True)
 
     reencode_cmd = [
         get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
@@ -1476,7 +1529,7 @@ def combine_full_video_xfade_islands(video_clip_path: str, trans_time: float = 1
             body_duration = body_end - body_start
 
             if body_duration > frame_epsilon:
-                body_path = os.path.join(temp_dir, f"{segment_index:04d}_body_{i:04d}.mp4")
+                body_path = os.path.join(temp_dir, f"{segment_index:04d}_body_{i:04d}.mkv")
                 print(f"[Island] 生成主体片段 {i + 1}/{len(file_paths)}: "
                       f"start={body_start:.3f}, duration={body_duration:.3f}")
                 _render_xfade_body_segment(
@@ -1497,7 +1550,7 @@ def combine_full_video_xfade_islands(video_clip_path: str, trans_time: float = 1
             if i < len(file_paths) - 1:
                 transition_duration = transition_times[i]
                 if transition_duration > frame_epsilon:
-                    transition_path = os.path.join(temp_dir, f"{segment_index:04d}_transition_{i:04d}_{i + 1:04d}.mp4")
+                    transition_path = os.path.join(temp_dir, f"{segment_index:04d}_transition_{i:04d}_{i + 1:04d}.mkv")
                     left_start = durations[i] - transition_duration
                     print(f"[Island] 生成转场 {i + 1}->{i + 2}: duration={transition_duration:.3f}")
                     _render_xfade_transition_segment(
