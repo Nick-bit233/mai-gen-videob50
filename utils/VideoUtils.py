@@ -1210,7 +1210,8 @@ def combine_full_video_direct(video_clip_path, auto_add_transition=False, trans_
         inputs = [str(folder / name) for name in sorted_files]
         for path in inputs:
             probe_media(path)
-        _concat_island_segments(inputs, str(listing), str(pending), video_fps)
+        _concat_island_segments(inputs, str(listing), str(pending), video_fps,
+                                trim_audio_to_video=True)
         probe_media(pending)
         os.replace(pending, output_path)
         print(f"[Timer] 拼接(concat)总耗时: {time.perf_counter() - t_concat_start:.2f}s")
@@ -1386,7 +1387,7 @@ def _render_xfade_transition_segment(left_path: str, right_path: str,
 
 
 def _concat_island_segments(segment_paths: list, list_file: str, output_path: str,
-                            video_fps: int):
+                            video_fps: int, trim_audio_to_video: bool = False):
     with open(list_file, 'w', encoding='utf-8') as f:
         for path in segment_paths:
             safe_path = os.path.abspath(path).replace('\\', '/').replace("'", "'\\''")
@@ -1394,19 +1395,64 @@ def _concat_island_segments(segment_paths: list, list_file: str, output_path: st
 
     # 视频可流拷贝，音频必须整体重编码一次。island 中间产物使用 PCM 音轨（MKV），
     # 避免各段独立 AAC 编码的 priming/padding 在拼接边界产生静音卡顿。
-    copy_cmd = [
-        get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
-        '-f', 'concat', '-safe', '0',
-        '-i', list_file,
-        '-c:v', 'copy',
-        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
-        output_path
-    ]
+    audio_dir = None
     try:
-        _run_subprocess_checked(copy_cmd, "transition island 最终 concat")
-        return
-    except RuntimeError as e:
-        print(f"[Warning] 最终 concat 流拷贝失败，将回退重编码: {e}")
+        if trim_audio_to_video:
+            # 普通 MP4 片段仍是独立 AAC 编码，解码时尾部 padding 会超出视频时长；
+            # 先逐段把音频裁到视频时长并转成 PCM，再由 concat 统一编码一次。
+            from utils.media_probe import probe_media
+            audio_dir = os.path.join(os.path.dirname(os.path.abspath(output_path)),
+                                     f'.concat-audio-{uuid4().hex}')
+            os.makedirs(audio_dir, exist_ok=True)
+            audio_list_file = os.path.join(audio_dir, 'audio_list.txt')
+            with open(audio_list_file, 'w', encoding='utf-8') as audio_list:
+                for index, path in enumerate(segment_paths):
+                    info = probe_media(path)
+                    duration = float(info['duration'])
+                    wav_path = os.path.join(audio_dir, f'{index:04d}.wav')
+                    if info.get('audio'):
+                        trim_cmd = [
+                            get_ffmpeg_binary('ffmpeg'), '-y', '-nostdin', '-hide_banner',
+                            '-loglevel', 'warning', '-i', path, '-vn',
+                            '-af', f'aresample=48000,apad,atrim=duration={duration:.6f},asetpts=N/SR/TB',
+                            '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', wav_path
+                        ]
+                    else:
+                        trim_cmd = [
+                            get_ffmpeg_binary('ffmpeg'), '-y', '-nostdin', '-hide_banner',
+                            '-loglevel', 'warning', '-f', 'lavfi',
+                            '-i', 'anullsrc=r=48000:cl=stereo', '-t', f'{duration:.6f}',
+                            '-c:a', 'pcm_s16le', wav_path
+                        ]
+                    _run_subprocess_checked(trim_cmd, "拼接前裁剪片段音频")
+                    safe_wav = os.path.abspath(wav_path).replace('\\', '/').replace("'", "'\\''")
+                    audio_list.write(f"file '{safe_wav}'\n")
+            copy_cmd = [
+                get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
+                '-f', 'concat', '-safe', '0', '-i', list_file,
+                '-f', 'concat', '-safe', '0', '-i', audio_list_file,
+                '-map', '0:v:0', '-map', '1:a:0',
+                '-c:v', 'copy',
+                '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+                output_path
+            ]
+        else:
+            copy_cmd = [
+                get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
+                '-f', 'concat', '-safe', '0',
+                '-i', list_file,
+                '-c:v', 'copy',
+                '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+                output_path
+            ]
+        try:
+            _run_subprocess_checked(copy_cmd, "transition island 最终 concat")
+            return
+        except RuntimeError as e:
+            print(f"[Warning] 最终 concat 音轨重编码失败，将回退全量重编码: {e}")
+    finally:
+        if audio_dir and os.path.isdir(audio_dir):
+            shutil.rmtree(audio_dir, ignore_errors=True)
 
     reencode_cmd = [
         get_ffmpeg_binary('ffmpeg'), '-y', '-hide_banner', '-loglevel', 'warning',
